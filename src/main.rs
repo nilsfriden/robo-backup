@@ -1,4 +1,4 @@
-// RoboGUI v0.3.2 - folder backup tool with scheduled background runs.
+// RoboGUI v0.3.3 - folder backup tool with scheduled background runs.
 //
 //   robogui.exe              opens the window
 //   robogui.exe --run <id>   runs one backup job without a window
@@ -1449,6 +1449,7 @@ fn fix_headless(id: &str) -> i32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    image::own_created_files();
     if let Some(pos) = args.iter().position(|a| a == "--fix") {
         let code = args.get(pos + 1).map(|id| fix_headless(id)).unwrap_or(2);
         std::process::exit(code);

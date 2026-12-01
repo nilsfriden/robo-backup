@@ -93,6 +93,48 @@ pub fn is_elevated() -> bool {
     false
 }
 
+/// Make the user, not the Administrators group, the owner of every file and
+/// folder this process (and robocopy, which inherits the token) creates.
+///
+/// A scheduled task for an administrator account runs with a token whose
+/// default owner is BUILTIN\Administrators. Files it writes then give the
+/// user only Modify, without the right to change permissions, and sync
+/// clients running as the user (kDrive, OneDrive…) fail with "Access is
+/// denied". Setting the token's default owner to the user's own SID is
+/// always allowed, needs no privilege, and only affects new objects.
+#[cfg(windows)]
+pub fn own_created_files() {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, SetTokenInformation, TokenOwner, TokenUser, TOKEN_ADJUST_DEFAULT, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &mut token) == 0 {
+            return;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        // u64 buffer keeps TOKEN_USER (pointer-sized fields) aligned.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        if GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut core::ffi::c_void, len, &mut len) != 0 {
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let owner = TOKEN_OWNER { Owner: user.User.Sid };
+            SetTokenInformation(
+                token,
+                TokenOwner,
+                &owner as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<TOKEN_OWNER>() as u32,
+            );
+        }
+        CloseHandle(token);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn own_created_files() {}
+
 /// Start this program again with administrator rights (Windows asks the user
 /// first), with `args` ("" for the normal window). Returns true if it started.
 #[cfg(windows)]
