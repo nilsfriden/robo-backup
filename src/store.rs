@@ -1,9 +1,9 @@
 //! Backup jobs, settings file and per-job status, shared by the GUI and the
 //! headless `--run` mode the scheduled tasks use.
 //!
-//! %APPDATA%\RoboGUI\jobs.json          the jobs
-//! %APPDATA%\RoboGUI\state\<id>.json    result of the last run
-//! %APPDATA%\RoboGUI\logs\<id>.log      run log (trimmed)
+//! %APPDATA%\Robo-Backup\jobs.json          the jobs
+//! %APPDATA%\Robo-Backup\state\<id>.json    result of the last run
+//! %APPDATA%\Robo-Backup\logs\<id>.log      run log (trimmed)
 
 use crate::robo::RoboOpts;
 use serde::{Deserialize, Serialize};
@@ -262,14 +262,65 @@ impl State {
 
 // ---------------------------------------------------------------------------
 
-pub fn app_dir() -> PathBuf {
+/// Folder name from before the app was renamed (RoboGUI, up to v0.3.3).
+const OLD_DIR: &str = "RoboGUI";
+const DIR: &str = "Robo-Backup";
+
+fn data_base() -> PathBuf {
     // Scheduled tasks running while logged out may lack APPDATA.
-    let base = std::env::var_os("APPDATA")
+    std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming")))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("RoboGUI")
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn app_dir() -> PathBuf {
+    let base = data_base();
+    let (new, old) = (base.join(DIR), base.join(OLD_DIR));
+    // Only if `migrate_old_data` failed: keep using the old folder rather
+    // than start with no jobs.
+    if !new.exists() && old.join("jobs.json").is_file() {
+        old
+    } else {
+        new
+    }
+}
+
+/// First start after the rename: copy jobs, history and logs from the RoboGUI
+/// folder. The old folder is left alone, so tasks that still start the old
+/// exe keep working until they are fixed.
+pub fn migrate_old_data() {
+    let base = data_base();
+    let _ = migrate(&base.join(OLD_DIR), &base.join(DIR));
+}
+
+fn migrate(old: &Path, new: &Path) -> std::io::Result<()> {
+    if new.exists() || !old.join("jobs.json").is_file() {
+        return Ok(());
+    }
+    // Copy next to the target and rename, so a half-made copy is never used.
+    let tmp = new.with_file_name(format!("{DIR}.migrating-{}", std::process::id()));
+    let r = copy_data(old, &tmp).and_then(|_| std::fs::rename(&tmp, new));
+    if r.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    r
+}
+
+fn copy_data(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let p = e?.path();
+        let dest = to.join(p.file_name().unwrap());
+        if p.is_dir() {
+            copy_data(&p, &dest)?;
+        } else if !matches!(p.extension().and_then(|x| x.to_str()), Some("lock" | "progress" | "tmp")) {
+            // Locks and progress belong to a run of the old app.
+            std::fs::copy(&p, &dest)?;
+        }
+    }
+    Ok(())
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -463,6 +514,28 @@ mod tests {
         assert!(j.problem().is_some());
         assert_eq!(drive_of(r"c:\Users").as_deref(), Some("C:"));
         assert_eq!(drive_of("x"), None);
+    }
+
+    #[test]
+    fn migrates_old_data_once() {
+        let base = std::env::temp_dir().join(format!("rb_mig_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (old, new) = (base.join(OLD_DIR), base.join(DIR));
+        std::fs::create_dir_all(old.join("state")).unwrap();
+        migrate(&old, &new).unwrap();
+        assert!(!new.exists()); // nothing to migrate
+        std::fs::write(old.join("jobs.json"), "1").unwrap();
+        std::fs::write(old.join("state/a.json"), "h").unwrap();
+        std::fs::write(old.join("state/a.lock"), "").unwrap();
+        migrate(&old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(new.join("state/a.json")).unwrap(), "h");
+        assert!(!new.join("state/a.lock").exists());
+        assert!(old.join("jobs.json").exists());
+        // later changes in the old folder never overwrite the new one
+        std::fs::write(old.join("jobs.json"), "2").unwrap();
+        migrate(&old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(new.join("jobs.json")).unwrap(), "1");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

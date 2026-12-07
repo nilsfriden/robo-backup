@@ -354,7 +354,7 @@ fn run_robocopy(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome 
 fn run_image(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome {
     use crate::image;
     if !image::is_elevated() {
-        return Outcome::fail("A drive image needs administrator rights. Let the schedule run it, or open RoboGUI as administrator.");
+        return Outcome::fail("A drive image needs administrator rights. Let the schedule run it, or open Robo-Backup as administrator.");
     }
     let (Some(src), Some(dst)) = (store::drive_of(&job.source), store::drive_of(&job.dest)) else {
         return Outcome::fail("Choose a drive to back up and a backup drive");

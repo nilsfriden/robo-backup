@@ -1,7 +1,7 @@
-// RoboGUI v0.3.3 - folder backup tool with scheduled background runs.
+// Robo-Backup v0.4.0 - folder backup tool with scheduled background runs.
 //
-//   robogui.exe              opens the window
-//   robogui.exe --run <id>   runs one backup job without a window
+//   robo-backup.exe              opens the window
+//   robo-backup.exe --run <id>   runs one backup job without a window
 //                            (this is what the scheduled tasks start)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -100,7 +100,7 @@ struct Status {
     scheduled: String,
 }
 
-/// `stale`: the command of a scheduled task that starts another copy of RoboGUI.
+/// `stale`: the command of a scheduled task that starts another copy of Robo-Backup.
 fn job_status(job: &Job, state: &State, task: Option<&TaskInfo>, stale: Option<&String>, now: NaiveDateTime) -> Status {
     let scheduled = if job.schedule.enabled || state.last_scheduled().is_some() {
         match state.last_scheduled() {
@@ -147,7 +147,7 @@ fn job_status(job: &Job, state: &State, task: Option<&TaskInfo>, stale: Option<&
         let gone = !std::path::Path::new(old_exe).is_file();
         return mk(
             if gone { Tone::Error } else { Tone::Warn },
-            "The schedule starts another copy of RoboGUI".into(),
+            "The schedule starts another copy of Robo-Backup".into(),
             format!(
                 "It runs {old_exe}{} Press Fix to make it start this copy.",
                 if gone { ", which no longer exists, so scheduled backups fail." } else { "." }
@@ -244,7 +244,7 @@ struct App {
     elevated: bool,
     /// Progress of runs going on in another process (scheduled task), by job id.
     bg: HashMap<String, String>,
-    /// Jobs whose scheduled task starts another copy of RoboGUI: job id ->
+    /// Jobs whose scheduled task starts another copy of Robo-Backup: job id ->
     /// the command the task runs now.
     stale: HashMap<String, String>,
     /// Job whose Fix needs administrator rights.
@@ -303,7 +303,7 @@ impl App {
     /// Ask Task Scheduler about every scheduled job and note the ones whose
     /// task is missing or starts another copy of this program (exe moved or
     /// updated). Nothing is changed here: the user fixes it with a click, so
-    /// RoboGUI never edits scheduled tasks behind their back.
+    /// Robo-Backup never edits scheduled tasks behind their back.
     fn check_tasks(&mut self) {
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
         self.stale.clear();
@@ -339,12 +339,12 @@ impl App {
         if !failed && self.tasks.get(&id).is_some_and(|t| t.exists) {
             self.stale.remove(&id);
             if self.notice.is_none() {
-                self.notice = Some((Tone::Ok, "Scheduled task fixed: it now starts this copy of RoboGUI.".into()));
+                self.notice = Some((Tone::Ok, "Scheduled task fixed: it now starts this copy of Robo-Backup.".into()));
             }
         }
     }
 
-    /// Run `robogui.exe --fix <id>` with administrator rights, then look at
+    /// Run `robo-backup.exe --fix <id>` with administrator rights, then look at
     /// the task again a few seconds later.
     fn fix_as_admin(&mut self, i: usize) {
         let id = self.cfg.jobs[i].id.clone();
@@ -371,7 +371,7 @@ impl App {
         if let Some(id) = self.fix_admin.take() {
             let ok = !self.stale.contains_key(&id) && self.tasks.get(&id).is_some_and(|t| t.exists);
             self.notice = Some(if ok {
-                (Tone::Ok, "Scheduled task fixed: it now starts this copy of RoboGUI.".into())
+                (Tone::Ok, "Scheduled task fixed: it now starts this copy of Robo-Backup.".into())
             } else {
                 self.fix_admin = Some(id.clone());
                 let last = store::log_tail(&id, 1).pop().unwrap_or_default();
@@ -446,7 +446,7 @@ impl App {
         }
         match sched::run_now(&job.task_name) {
             Ok(()) => {
-                self.notice = Some((Tone::Ok, "Started in the background with administrator rights. Progress shows here; you can close RoboGUI.".into()));
+                self.notice = Some((Tone::Ok, "Started in the background with administrator rights. Progress shows here; you can close Robo-Backup.".into()));
                 self.bg.insert(id, "Starting…".into());
                 self.last_poll = Instant::now();
             }
@@ -664,7 +664,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.heading("Back up your first folder");
             ui.add_space(6.0);
-            ui.label("Pick a folder, where to save it and how often. Scheduled backups run in the background, even when RoboGUI is closed.");
+            ui.label("Pick a folder, where to save it and how often. Scheduled backups run in the background, even when Robo-Backup is closed.");
             ui.add_space(16.0);
             if self.resolve_lib.is_some() && ui.button("Back up the DaVinci Resolve project library").clicked() {
                 self.new_job(true);
@@ -725,7 +725,7 @@ impl App {
                 if let Some(pct) = pct {
                     ui.add(egui::ProgressBar::new((pct / 100.0).clamp(0.0, 1.0)).text(format!("{pct}%")));
                 }
-                ui.label(RichText::new("Started by Windows Task Scheduler. You can close RoboGUI; the result shows up here when it's done.").color(fg).size(12.5));
+                ui.label(RichText::new("Started by Windows Task Scheduler. You can close Robo-Backup; the result shows up here when it's done.").color(fg).size(12.5));
             } else {
                 // Text gets the full width; the buttons sit on their own row
                 // below it, so long messages never run under them.
@@ -742,9 +742,9 @@ impl App {
                     if needs_fix {
                         let admin = self.fix_admin.as_deref() == Some(job.id.as_str());
                         let (label, hover) = if admin {
-                            ("Fix as administrator", "Windows asks for permission, then the task is registered again so it starts this copy of RoboGUI.")
+                            ("Fix as administrator", "Windows asks for permission, then the task is registered again so it starts this copy of Robo-Backup.")
                         } else {
-                            ("Fix", "Registers this job's scheduled task in Windows again, so it starts this copy of RoboGUI.")
+                            ("Fix", "Registers this job's scheduled task in Windows again, so it starts this copy of Robo-Backup.")
                         };
                         let b = egui::Button::new(RichText::new(label).strong().color(bg)).fill(fg).min_size(size);
                         if ui.add_enabled(!self.busy(), b).on_hover_text(hover).clicked() {
@@ -789,9 +789,9 @@ impl App {
             let has_task = self.tasks.get(&self.cfg.jobs[i].id).is_some_and(|t| t.exists);
             ui.horizontal_wrapped(|ui| {
                 let text = if has_task {
-                    "Drive images run with administrator rights through the schedule. To change this job's settings, open RoboGUI as administrator."
+                    "Drive images run with administrator rights through the schedule. To change this job's settings, open Robo-Backup as administrator."
                 } else {
-                    "A drive image needs administrator rights to set up. Open RoboGUI as administrator once and turn on automatic backup; after that it runs on its own."
+                    "A drive image needs administrator rights to set up. Open Robo-Backup as administrator once and turn on automatic backup; after that it runs on its own."
                 };
                 ui.label(RichText::new(text).weak());
                 if ui.button("Open as administrator").clicked() {
@@ -799,7 +799,7 @@ impl App {
                     if image::relaunch_as_admin("") {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     } else {
-                        self.notice = Some((Tone::Warn, "Windows didn't start RoboGUI as administrator.".into()));
+                        self.notice = Some((Tone::Warn, "Windows didn't start Robo-Backup as administrator.".into()));
                     }
                 }
             });
@@ -1091,7 +1091,7 @@ impl App {
         } else {
             "Only when I press Back up now".into()
         };
-        let task_hint = "Runs as a Windows scheduled task, in the background, even when RoboGUI is closed. If the PC is off or asleep at that time, the backup runs as soon as it's back on.";
+        let task_hint = "Runs as a Windows scheduled task, in the background, even when Robo-Backup is closed. If the PC is off or asleep at that time, the backup runs as soon as it's back on.";
         if row(ui, "When", when_text, Some(task_hint), editing == Some(Field::When)) {
             commit |= toggle(&mut self.edit, Field::When);
         }
@@ -1315,7 +1315,7 @@ impl App {
         let now = now();
         egui::CollapsingHeader::new(RichText::new("Run history").strong()).id_salt(("hist", &id)).default_open(true).show(ui, |ui| {
             if hist.is_empty() {
-                ui.label(RichText::new("No runs yet. Scheduled runs show up here, even ones that ran while RoboGUI was closed.").weak());
+                ui.label(RichText::new("No runs yet. Scheduled runs show up here, even ones that ran while Robo-Backup was closed.").weak());
                 return;
             }
             let dark = ui.visuals().dark_mode;
@@ -1394,7 +1394,7 @@ impl eframe::App for App {
         egui::Panel::left("jobs").resizable(false).default_size(210.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.label(RichText::new(format!("RoboGUI v{VERSION}")).small().weak());
+                ui.label(RichText::new(format!("Robo-Backup v{VERSION}")).small().weak());
             });
         });
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1415,7 +1415,7 @@ impl eframe::App for App {
     }
 }
 
-/// `robogui.exe --run <id>`: run one job without a window (scheduled task).
+/// `robo-backup.exe --run <id>`: run one job without a window (scheduled task).
 fn run_headless(id: &str) -> i32 {
     let cfg = store::load_config();
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id) else {
@@ -1430,7 +1430,7 @@ fn run_headless(id: &str) -> i32 {
     }
 }
 
-/// `robogui.exe --fix <id>` (started with administrator rights by the
+/// `robo-backup.exe --fix <id>` (started with administrator rights by the
 /// window's "Fix as administrator"): register the job's task again so it
 /// starts this exe.
 fn fix_headless(id: &str) -> i32 {
@@ -1440,7 +1440,7 @@ fn fix_headless(id: &str) -> i32 {
     let _ = store::save_config(&cfg);
     let when = now().format("%Y-%m-%d %H:%M:%S");
     let line = match &res {
-        Ok(_) => format!("{when} Fix: scheduled task registered again for this copy of RoboGUI"),
+        Ok(_) => format!("{when} Fix: scheduled task registered again for this copy of Robo-Backup"),
         Err(e) => format!("{when} Fix failed: {}", e.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or(e)),
     };
     store::append_log(id, &[line]);
@@ -1450,6 +1450,7 @@ fn fix_headless(id: &str) -> i32 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     image::own_created_files();
+    store::migrate_old_data();
     if let Some(pos) = args.iter().position(|a| a == "--fix") {
         let code = args.get(pos + 1).map(|id| fix_headless(id)).unwrap_or(2);
         std::process::exit(code);
@@ -1461,13 +1462,13 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("RoboGUI v{VERSION}"))
+            .with_title(format!("Robo-Backup v{VERSION}"))
             .with_inner_size([980.0, 820.0])
             .with_min_inner_size([720.0, 520.0]),
         ..Default::default()
     };
     let _ = eframe::run_native(
-        "RoboGUI",
+        "Robo-Backup",
         options,
         Box::new(|cc| {
             cc.egui_ctx.global_style_mut(|s| {

@@ -1,31 +1,36 @@
-# RoboGUI v0.3.3
+# Robo-Backup v0.4.0
 
 A folder backup tool for Windows (Rust + egui). Each backup job is a folder,
 a destination, a method, a schedule and a rule for what to keep. Scheduled
-jobs run as Windows scheduled tasks in the background, so RoboGUI doesn't need
+jobs run as Windows scheduled tasks in the background, so Robo-Backup doesn't need
 to be open. When you open it, it shows what ran and whether it worked.
 
 ## Download
 
-Get `robogui-vX.Y.Z.exe` from the [latest release](https://github.com/nilsfriden/robogui/releases/latest).
+Get `robo-backup-vX.Y.Z.exe` from the [latest release](https://github.com/nilsfriden/robo-backup/releases/latest).
 It's a single file with nothing to install. Windows 10/11, 64-bit.
 
 Put it in a permanent folder before you set up schedules: the scheduled tasks
 start the exe from wherever it is.
 
 **Updating:** open the new version. Jobs whose scheduled task still starts the
-old exe say "The schedule starts another copy of RoboGUI"; press **Fix** on
-each, then you can delete the old exe. RoboGUI never changes scheduled tasks
+old exe say "The schedule starts another copy of Robo-Backup"; press **Fix** on
+each, then you can delete the old exe. Robo-Backup never changes scheduled tasks
 on its own at startup (antivirus treats that as suspicious, and it should be
 your call).
+
+**Coming from RoboGUI:** Robo-Backup is the new name of RoboGUI (up to v0.3.3).
+On first start it copies your jobs, history and logs from `%APPDATA%\RoboGUI`.
+Press **Fix** on each scheduled job to move its task over; until then the old
+exe keeps running it.
 
 ## Build
 
     cargo build --release
 
-Cargo builds `target\release\robogui.exe`. Releases rename it to
-`robogui-v<version>.exe`, with the version from `Cargo.toml`. On start,
-RoboGUI shows a Fix button for tasks that start a different exe.
+Cargo builds `target\release\robo-backup.exe`. Releases rename it to
+`robo-backup-v<version>.exe`, with the version from `Cargo.toml`. On start,
+Robo-Backup shows a Fix button for tasks that start a different exe.
 
 ## Methods
 
@@ -41,7 +46,7 @@ RoboGUI shows a Fix button for tasks that start a different exe.
   After the first run only changed blocks are stored. Older versions are kept
   as shadow copies on the backup drive, capped at a share of it (Keep, default
   50 %); when that's full Windows deletes the oldest first. Needs admin: open
-  RoboGUI as administrator to set it up (there's a button), and the scheduled
+  Robo-Backup as administrator to set it up (there's a button), and the scheduled
   task then runs with highest privileges. Without admin, Back up now starts
   the scheduled task, and the window follows its progress. The list of image
   versions is read after each run. Restore with Windows Recovery > System
@@ -51,8 +56,8 @@ Every robocopy option has plain-language hover help in the app.
 
 ## Scheduling and reliability
 
-- Each scheduled job is a task in Task Scheduler under `\RoboGUI\`. It runs
-  `robogui.exe --run <job id>` with no window.
+- Each scheduled job is a task in Task Scheduler under `\Robo-Backup\`. It runs
+  `robo-backup.exe --run <job id>` with no window.
 - The task runs whether you're logged on or not, when Windows allows it.
   Otherwise it falls back to "only when logged on" and the app tells you.
 - If the PC was off or asleep at the scheduled time, the backup runs as soon
@@ -64,11 +69,11 @@ Every robocopy option has plain-language hover help in the app.
 
 ## Files
 
-    %APPDATA%\RoboGUI\jobs.json         jobs
-    %APPDATA%\RoboGUI\state\<id>.json   run history (last 50 runs)
-    %APPDATA%\RoboGUI\logs\<id>.log     log
-    %APPDATA%\RoboGUI\state\<id>.progress        progress of a running job
-    %APPDATA%\RoboGUI\state\<id>.versions.json   drive image versions
+    %APPDATA%\Robo-Backup\jobs.json         jobs
+    %APPDATA%\Robo-Backup\state\<id>.json   run history (last 50 runs)
+    %APPDATA%\Robo-Backup\logs\<id>.log     log
+    %APPDATA%\Robo-Backup\state\<id>.progress        progress of a running job
+    %APPDATA%\Robo-Backup\state\<id>.versions.json   drive image versions
 
 ## License
 

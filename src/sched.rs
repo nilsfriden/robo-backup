@@ -169,7 +169,7 @@ fn create_with(name: &str, xml: &str) -> Result<(), String> {
     for u in xml.encode_utf16() {
         bytes.extend_from_slice(&u.to_le_bytes());
     }
-    let path = std::env::temp_dir().join(format!("robogui_task_{}.xml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("robo-backup_task_{}.xml", std::process::id()));
     std::fs::write(&path, bytes).map_err(|e| format!("Couldn't write task file: {e}"))?;
     let r = run_schtasks(&["/Create", "/TN", name, "/XML", &path.to_string_lossy(), "/F"]);
     let _ = std::fs::remove_file(&path);
@@ -177,7 +177,7 @@ fn create_with(name: &str, xml: &str) -> Result<(), String> {
 }
 
 pub fn task_name_for(job: &Job) -> String {
-    format!("RoboGUI\\{} [{}]", sanitize(&job.name), job.id)
+    format!("Robo-Backup\\{} [{}]", sanitize(&job.name), job.id)
 }
 
 /// Register (or replace) the task for a job. Tries "run whether logged on or
@@ -186,7 +186,7 @@ pub fn install(job: &Job) -> Result<(String, Logon), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_string_lossy().to_string();
     let args = format!("--run {}", job.id);
-    let desc = format!("RoboGUI backup job \"{}\". Managed by RoboGUI; change it in the app.", job.name);
+    let desc = format!("Robo-Backup backup job \"{}\". Managed by Robo-Backup; change it in the app.", job.name);
     let name = task_name_for(job);
     let user = current_user();
     // Drive images (wbadmin) need administrator rights, so their task runs
@@ -214,6 +214,19 @@ pub fn run_now(name: &str) -> Result<(), String> {
 
 pub fn delete(name: &str) -> Result<(), String> {
     run_schtasks(&["/Delete", "/TN", name, "/F"]).map(|_| ())
+}
+
+/// Delete a task and make sure it's gone ("" or an already missing task is fine).
+fn remove(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    match delete(name) {
+        Err(e) if query(name).exists => Err(format!(
+            "Windows didn't allow the old scheduled task to be removed, so it's still active. Open Robo-Backup as administrator and try again.\n{e}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// What Task Scheduler itself reports about a task.
@@ -282,18 +295,25 @@ pub fn query(name: &str) -> TaskInfo {
 /// Returns a message for the user when something needs attention.
 pub fn sync(job: &mut Job) -> Result<Option<String>, String> {
     let want = job.schedule.enabled && job.is_complete();
-    let desired = task_name_for(job);
-    if !job.task_name.is_empty() && (!want || job.task_name != desired) {
-        let _ = delete(&job.task_name);
-        job.task_name.clear();
-    }
+    let old = job.task_name.clone();
     if !want {
+        remove(&old)?;
+        job.task_name.clear();
         return Ok(None);
     }
+    // New task first, then remove the old one, so the job is never without
+    // a task. If the old one can't be removed, take the new one back:
+    // otherwise the backup would run twice.
     let (name, logon) = install(job)?;
+    if old != name {
+        if let Err(e) = remove(&old) {
+            let _ = delete(&name);
+            return Err(e);
+        }
+    }
     job.task_name = name;
     Ok((logon == Logon::Interactive).then(|| {
-        "Scheduled, but Windows only allows it to run while you're logged in. Run RoboGUI once as administrator and switch the schedule off and on to allow it to run when logged out.".to_string()
+        "Scheduled, but Windows only allows it to run while you're logged in. Run Robo-Backup once as administrator and switch the schedule off and on to allow it to run when logged out.".to_string()
     }))
 }
 
@@ -338,7 +358,7 @@ mod tests {
     #[test]
     fn xml() {
         let s = Schedule { enabled: true, time: "4:00".into(), repeat: Repeat::Weekly(Weekday::Sunday), enabled_at: String::new() };
-        let x = task_xml(r"PC\Nils", &s, Logon::Background, false, r"C:\dev\robogui.exe", "--run ab12 & x", "d");
+        let x = task_xml(r"PC\Nils", &s, Logon::Background, false, r"C:\dev\robo-backup.exe", "--run ab12 & x", "d");
         assert!(x.contains("<StartBoundary>2025-01-01T04:00:00</StartBoundary>"));
         assert!(x.contains("<Sunday />") && x.contains("<LogonType>S4U</LogonType>"));
         assert!(x.contains("--run ab12 &amp; x"));
@@ -349,10 +369,10 @@ mod tests {
 
     #[test]
     fn csv() {
-        let t = "\"NILS-PC\",\"\\RoboGUI\\Resolve [ab]\",\"2026-11-19 04:00:00\",\"Klar\",\"Endast bakgrund\",\"2026-11-18 04:00:01\",\"0\",\"Nils\",\"C:\\dev\\robogui.exe --run ab\"";
+        let t = "\"NILS-PC\",\"\\Robo-Backup\\Resolve [ab]\",\"2026-11-19 04:00:00\",\"Klar\",\"Endast bakgrund\",\"2026-11-18 04:00:01\",\"0\",\"Nils\",\"C:\\dev\\robo-backup.exe --run ab\"";
         let s = parse_query_csv(t).unwrap();
         assert_eq!(s.next_run, "2026-11-19 04:00:00");
         assert_eq!(s.last_result, "0");
-        assert!(s.command.contains("robogui.exe"));
+        assert!(s.command.contains("robo-backup.exe"));
     }
 }
