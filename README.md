@@ -1,9 +1,12 @@
-# Robo-Backup v0.4.0
+# <img src="assets/icon.png" width="40" align="top" alt=""> Robo-Backup v0.5.0
 
 A folder backup tool for Windows (Rust + egui). Each backup job is a folder,
 a destination, a method, a schedule and a rule for what to keep. Scheduled
 jobs run as Windows scheduled tasks in the background, so Robo-Backup doesn't need
-to be open. When you open it, it shows what ran and whether it worked.
+to be open. When you open it, it shows what ran and whether it worked. The window
+follows Windows between dark and light.
+
+![Robo-Backup](docs/preview.png)
 
 ## Download
 
@@ -77,4 +80,5 @@ Every robocopy option has plain-language hover help in the app.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The bundled fonts, Jost and JetBrains Mono, are under
+the SIL Open Font License (texts in `assets/fonts`).

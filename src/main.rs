@@ -1,4 +1,4 @@
-// Robo-Backup v0.4.0 - folder backup tool with scheduled background runs.
+// Robo-Backup v0.5.0 - folder backup tool with scheduled background runs.
 //
 //   robo-backup.exe              opens the window
 //   robo-backup.exe --run <id>   runs one backup job without a window
@@ -11,6 +11,7 @@ mod robo;
 mod runner;
 mod sched;
 mod store;
+mod theme;
 
 use chrono::{Local, NaiveDateTime};
 use eframe::egui::{self, Color32, RichText};
@@ -23,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use store::{Config, Job, Method, Repeat, RunRecord, State, Weekday};
+use theme::{mono, mono_small, palette, Palette};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -77,17 +79,22 @@ enum Tone {
     Neutral,
 }
 
-fn tone_colors(t: Tone, dark: bool) -> (Color32, Color32) {
-    let c = |r: u32| Color32::from_rgb((r >> 16) as u8, (r >> 8) as u8, r as u8);
-    match (t, dark) {
-        (Tone::Ok, true) => (c(0x1d3527), c(0x8fd6a5)),
-        (Tone::Ok, false) => (c(0xe3f3e8), c(0x1e6b3a)),
-        (Tone::Warn, true) => (c(0x3b3118), c(0xf0c46a)),
-        (Tone::Warn, false) => (c(0xfbf0d9), c(0x8a5a00)),
-        (Tone::Error, true) => (c(0x45201f), c(0xf19a96)),
-        (Tone::Error, false) => (c(0xfbe6e5), c(0xa32d2d)),
-        (Tone::Neutral, true) => (c(0x2b2b2b), c(0xd6d6d6)),
-        (Tone::Neutral, false) => (c(0xefefef), c(0x3a3a3a)),
+/// Fill and text of a status card.
+fn tone_colors(t: Tone, p: &Palette) -> (Color32, Color32) {
+    match t {
+        Tone::Ok => (p.ok_bg, p.ok),
+        Tone::Warn => (p.warn_bg, p.warn),
+        Tone::Error => (p.error_bg, p.error),
+        Tone::Neutral => (p.control, p.text),
+    }
+}
+
+/// Status dot and words on the window background.
+fn tone_text(t: Tone, p: &Palette) -> Color32 {
+    if t == Tone::Neutral {
+        p.muted
+    } else {
+        tone_colors(t, p).1
     }
 }
 
@@ -209,6 +216,13 @@ enum Msg {
     RestoreDone(Result<PathBuf, String>),
 }
 
+fn window_title(pct: Option<u32>) -> String {
+    match pct {
+        Some(p) => format!("{p}% · Robo-Backup v{VERSION}"),
+        None => format!("Robo-Backup v{VERSION}"),
+    }
+}
+
 #[derive(PartialEq)]
 enum RunKind {
     Backup,
@@ -223,6 +237,26 @@ struct Running {
     phase: String,
     total: Option<(u64, u64)>,
     done: (u64, u64),
+}
+
+impl Running {
+    /// 0 to 1, once the total is known.
+    fn fraction(&self) -> Option<f32> {
+        let (files, bytes) = self.total?;
+        let f = if bytes > 0 {
+            self.done.1 as f32 / bytes as f32
+        } else if files > 0 {
+            self.done.0 as f32 / files as f32
+        } else {
+            1.0
+        };
+        Some(f.clamp(0.0, 1.0))
+    }
+}
+
+/// "Imaging C: 42%" -> 42
+fn background_percent(progress: &str) -> Option<f32> {
+    progress.rsplit(' ').next()?.strip_suffix('%')?.parse().ok()
 }
 
 struct App {
@@ -251,6 +285,8 @@ struct App {
     fix_admin: Option<String>,
     /// When to look at the tasks again after an admin fix.
     recheck_at: Option<Instant>,
+    /// Window title as last set (it shows the percentage during a run).
+    title: String,
 }
 
 impl App {
@@ -281,6 +317,7 @@ impl App {
             stale: HashMap::new(),
             fix_admin: None,
             recheck_at: None,
+            title: window_title(None),
         };
         app.reload_states();
         app.check_tasks();
@@ -566,21 +603,29 @@ fn open_in_explorer(path: &str) {
 }
 
 /// "Label    value                                Change"
-fn row(ui: &mut egui::Ui, label: &str, value: impl Into<RichText>, hover: Option<&str>, editing: bool) -> bool {
+fn row(ui: &mut egui::Ui, label: &str, value: &str, hover: Option<&str>, editing: bool) -> bool {
     let mut clicked = false;
+    let p = palette(ui);
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(egui::vec2(90.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_width(90.0);
-            ui.label(RichText::new(label).color(ui.visuals().weak_text_color()));
-        });
+        ui.spacing_mut().interact_size.y = 20.0;
+        theme::cell(ui, 90.0, mono(label).color(p.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.link(if editing { "Done" } else { "Change" }).clicked() {
+            // While a row is open, Done is the thing to press
+            let link = if editing { mono("Done").color(p.accent_text) } else { mono("Change") };
+            if ui.link(link).clicked() {
                 clicked = true;
             }
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let r = ui.add(egui::Label::new(value.into()).truncate());
-                if let Some(h) = hover {
+                let empty = value.trim().is_empty();
+                let is_path = value.contains('\\');
+                let text = match () {
+                    _ if empty => mono("Not chosen").color(p.muted),
+                    _ if is_path => mono(theme::fit_path(ui, value, ui.available_width())),
+                    _ => mono(value),
+                };
+                let r = ui.add(egui::Label::new(text).truncate());
+                if let Some(h) = hover.filter(|h| !h.trim().is_empty()) {
                     r.on_hover_text(h);
                 }
             });
@@ -589,12 +634,27 @@ fn row(ui: &mut egui::Ui, label: &str, value: impl Into<RichText>, hover: Option
     clicked
 }
 
+/// Box that opens under a row. Everything in it is mono, except hints.
 fn editor_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+    let p = palette(ui);
+    egui::Frame::new().fill(p.control).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(6.0).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.style_mut().override_text_style = Some(egui::TextStyle::Monospace);
+        theme::field_borders(ui);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = p.bg;
+        ui.visuals_mut().widgets.inactive.bg_fill = p.well;
         add(ui)
     });
     ui.add_space(4.0);
+}
+
+fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).text_style(egui::TextStyle::Small).weak());
+}
+
+fn warning(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).text_style(egui::TextStyle::Body).color(palette(ui).warn));
 }
 
 fn checkbox_help(ui: &mut egui::Ui, v: &mut bool, label: &str, help: &str) {
@@ -606,39 +666,77 @@ fn checkbox_help(ui: &mut egui::Ui, v: &mut bool, label: &str, help: &str) {
 // ---------------------------------------------------------------------------
 
 impl App {
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Backup jobs").color(ui.visuals().weak_text_color()));
-        ui.add_space(4.0);
+    /// Lit dot, name, version, and how things stand across all jobs.
+    fn header(&mut self, ui: &mut egui::Ui, pct: Option<u32>) {
+        let p = palette(ui);
         let now = now();
-        let dark = ui.visuals().dark_mode;
+        let problems = self
+            .cfg
+            .jobs
+            .iter()
+            .map(|j| job_status(j, self.states.get(&j.id).unwrap_or(&State::default()), self.tasks.get(&j.id), self.stale.get(&j.id), now).tone)
+            .filter(|t| matches!(t, Tone::Warn | Tone::Error))
+            .collect::<Vec<_>>();
+        let (token, color) = if let Some(r) = &self.run {
+            let what = if r.kind == RunKind::Restore { "Restoring" } else { "Backing up" };
+            (pct.map(|n| format!("{what} {n}%")).unwrap_or_else(|| what.into()), p.accent_text)
+        } else if !self.bg.is_empty() {
+            ("Backing up".into(), p.accent_text)
+        } else if !problems.is_empty() {
+            let n = problems.len();
+            let worst = if problems.contains(&Tone::Error) { Tone::Error } else { Tone::Warn };
+            (if n == 1 { "1 job needs attention".into() } else { format!("{n} jobs need attention") }, tone_text(worst, p))
+        } else {
+            ("Ready".into(), p.muted)
+        };
+        ui.horizontal_centered(|ui| {
+            theme::dot(ui, p.accent);
+            ui.add_space(4.0);
+            ui.label(theme::strong("ROBO-BACKUP", 14.0).extra_letter_spacing(2.0));
+            ui.label(mono_small(format!("v{VERSION}")).color(p.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(theme::caps(&token, color));
+            });
+        });
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let p = palette(ui);
+        theme::section(ui, "Backup jobs", |_| ());
+        let now = now();
         let mut clicked = None;
+        ui.spacing_mut().item_spacing.y = 4.0;
         for (i, j) in self.cfg.jobs.iter().enumerate() {
             let st = job_status(j, self.states.get(&j.id).unwrap_or(&State::default()), self.tasks.get(&j.id), self.stale.get(&j.id), now);
-            let selected = self.sel == Some(i);
-            let fill = if selected { ui.visuals().selection.bg_fill.gamma_multiply(0.35) } else { Color32::TRANSPARENT };
-            let resp = egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(&j.name).strong());
-                let (_, fg) = tone_colors(st.tone, dark);
-                let busy_text = self
-                    .run
-                    .as_ref()
-                    .filter(|r| r.job_id == j.id)
-                    .map(|r| if r.kind == RunKind::Restore { "Restoring…" } else { "Backing up…" })
-                    .or_else(|| self.bg.contains_key(&j.id).then_some("Backing up…"));
-                ui.horizontal(|ui| {
-                    if let Some(t) = busy_text {
-                        ui.add(egui::Spinner::new().size(10.0));
-                        ui.label(RichText::new(t).size(12.5));
-                    } else {
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 4.0, fg);
-                        ui.label(RichText::new(&st.short).color(fg).size(12.5));
-                    }
+            let busy_text = self
+                .run
+                .as_ref()
+                .filter(|r| r.job_id == j.id)
+                .map(|r| if r.kind == RunKind::Restore { "Restoring…" } else { "Backing up…" })
+                .or_else(|| self.bg.contains_key(&j.id).then_some("Backing up…"));
+            let item = ui.scope_builder(egui::UiBuilder::new().id_salt(("job", &j.id)).sense(egui::Sense::click()), |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                let fill = match () {
+                    _ if self.sel == Some(i) => p.accent_soft,
+                    _ if ui.response().hovered() => p.control,
+                    _ => Color32::TRANSPARENT,
+                };
+                egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().interact_size.y = 16.0;
+                    ui.add(egui::Label::new(theme::strong(&j.name, 14.0)).truncate());
+                    ui.horizontal(|ui| {
+                        let (text, color) = match busy_text {
+                            Some(t) => (t, p.accent_text),
+                            None => (st.short.as_str(), tone_text(st.tone, p)),
+                        };
+                        theme::dot(ui, color);
+                        ui.label(mono_small(text).color(color));
+                    });
                 });
             });
-            if resp.response.interact(egui::Sense::click()).clicked() {
+            if item.response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 clicked = Some(i);
             }
         }
@@ -654,7 +752,7 @@ impl App {
             }
         }
         ui.add_space(8.0);
-        if ui.button("+  New backup job").clicked() {
+        if ui.button(mono("New backup job")).clicked() {
             self.new_job(false);
         }
     }
@@ -666,11 +764,12 @@ impl App {
             ui.add_space(6.0);
             ui.label("Pick a folder, where to save it and how often. Scheduled backups run in the background, even when Robo-Backup is closed.");
             ui.add_space(16.0);
-            if self.resolve_lib.is_some() && ui.button("Back up the DaVinci Resolve project library").clicked() {
+            if self.resolve_lib.is_some() && ui.add(theme::primary(ui, "Back up the DaVinci Resolve project library")).clicked() {
                 self.new_job(true);
             }
             ui.add_space(6.0);
-            if ui.button("Choose another folder…").clicked() {
+            let other = if self.resolve_lib.is_some() { egui::Button::new(mono("Choose another folder")) } else { theme::primary(ui, "Choose a folder") };
+            if ui.add(other).clicked() {
                 self.new_job(false);
             }
         });
@@ -679,7 +778,7 @@ impl App {
     fn status_card(&mut self, ui: &mut egui::Ui, i: usize) {
         let now = now();
         let job = &self.cfg.jobs[i];
-        let dark = ui.visuals().dark_mode;
+        let p = palette(ui);
         let running = self.run.as_ref().filter(|r| r.job_id == job.id);
         let background = self.bg.get(&job.id).cloned();
         let st = job_status(job, self.states.get(&job.id).unwrap_or(&State::default()), self.tasks.get(&job.id), self.stale.get(&job.id), now);
@@ -687,58 +786,60 @@ impl App {
         let mut fix = false;
         let mut fix_admin = false;
         let tone = if running.is_some() || background.is_some() { Tone::Neutral } else { st.tone };
-        let (bg, fg) = tone_colors(tone, dark);
+        let (bg, fg) = tone_colors(tone, p);
         let can_run = job.problem().is_none() && !self.busy() && background.is_none();
         let mut start = false;
         let mut stop = false;
-        egui::Frame::new().fill(bg).corner_radius(8.0).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+        egui::Frame::new().fill(bg).corner_radius(6.0).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
             if let Some(r) = running {
                 ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(&r.phase).color(fg).size(16.0));
+                    ui.add(egui::Spinner::new().size(16.0).color(p.accent));
+                    ui.add(egui::Label::new(theme::strong(&r.phase, 16.0).color(fg)).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Stop").clicked() {
+                        if ui.button(mono("Stop")).clicked() {
                             stop = true;
                         }
                     });
                 });
-                if let Some((files, bytes)) = r.total {
-                    let frac = if bytes > 0 { r.done.1 as f32 / bytes as f32 } else if files > 0 { r.done.0 as f32 / files as f32 } else { 1.0 };
-                    // Drive images report a percentage only (total 100, no files).
-                    let text = if files == 0 && bytes == 100 {
-                        format!("{}%", r.done.1)
-                    } else {
-                        format!("{} of {} files · {} of {}", r.done.0, files, human_bytes(r.done.1), human_bytes(bytes))
-                    };
-                    ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).text(text));
-                }
-            } else if let Some(p) = &background {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Backing up in the background").color(fg).size(16.0).strong());
-                        ui.label(RichText::new(p).color(fg));
+                if let (Some((files, bytes)), Some(frac)) = (r.total, r.fraction()) {
+                    ui.add_space(6.0);
+                    theme::bar(ui, frac, p.accent);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        // Drive images report a percentage only (total 100, no files).
+                        if !(files == 0 && bytes == 100) {
+                            ui.label(mono_small(format!("{} of {} files · {} of {}", r.done.0, files, human_bytes(r.done.1), human_bytes(bytes))).color(p.muted));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(mono_small(format!("{:.0}%", (frac * 100.0).floor())));
+                        });
                     });
-                });
-                let pct = p.rsplit(' ').next().and_then(|w| w.strip_suffix('%')).and_then(|n| n.parse::<f32>().ok());
-                if let Some(pct) = pct {
-                    ui.add(egui::ProgressBar::new((pct / 100.0).clamp(0.0, 1.0)).text(format!("{pct}%")));
                 }
-                ui.label(RichText::new("Started by Windows Task Scheduler. You can close Robo-Backup; the result shows up here when it's done.").color(fg).size(12.5));
+            } else if let Some(progress) = &background {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(16.0).color(p.accent));
+                    ui.label(theme::strong("Backing up in the background", 16.0).color(fg));
+                });
+                ui.label(mono(progress).color(fg));
+                if let Some(pct) = background_percent(progress) {
+                    ui.add_space(2.0);
+                    theme::bar(ui, pct / 100.0, p.accent);
+                    ui.add_space(2.0);
+                }
+                ui.add(egui::Label::new(RichText::new("Started by Windows Task Scheduler. You can close Robo-Backup; the result shows up here when it's done.").color(p.muted)).wrap());
             } else {
                 // Text gets the full width; the buttons sit on their own row
                 // below it, so long messages never run under them.
-                ui.label(RichText::new(&st.title).color(fg).size(17.0).strong());
-                ui.add_space(2.0);
+                ui.add(egui::Label::new(theme::strong(&st.title, 16.0).color(fg)).wrap());
                 ui.add(egui::Label::new(RichText::new(&st.detail).color(fg)).wrap());
                 if !st.scheduled.is_empty() {
-                    ui.label(RichText::new(&st.scheduled).color(fg.gamma_multiply(0.8)).size(13.0))
+                    ui.label(mono_small(&st.scheduled).color(fg))
                         .on_hover_text("Runs started by Windows Task Scheduler in the background, read from the job's run history.");
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let size = egui::vec2(0.0, 30.0);
                     if needs_fix {
                         let admin = self.fix_admin.as_deref() == Some(job.id.as_str());
                         let (label, hover) = if admin {
@@ -746,7 +847,7 @@ impl App {
                         } else {
                             ("Fix", "Registers this job's scheduled task in Windows again, so it starts this copy of Robo-Backup.")
                         };
-                        let b = egui::Button::new(RichText::new(label).strong().color(bg)).fill(fg).min_size(size);
+                        let b = if self.busy() { egui::Button::new(mono(label)) } else { theme::primary(ui, label) };
                         if ui.add_enabled(!self.busy(), b).on_hover_text(hover).clicked() {
                             if admin {
                                 fix_admin = true;
@@ -755,7 +856,11 @@ impl App {
                             }
                         }
                     }
-                    if ui.add_enabled(can_run, egui::Button::new("Back up now").min_size(size)).clicked() {
+                    // Lit only when a backup is what's needed, and can work
+                    let lit = can_run && !needs_fix && st.tone != Tone::Ok && engine::dest_drive_available(&job.dest);
+                    let b = if lit { theme::primary(ui, "Back up now") } else { egui::Button::new(mono("Back up now")) };
+                    let why = job.problem().unwrap_or_else(|| "Another backup or restore is running.".into());
+                    if ui.add_enabled(can_run, b).on_disabled_hover_text(why).clicked() {
                         start = true;
                     }
                 });
@@ -778,23 +883,19 @@ impl App {
     }
 
     fn job_view(&mut self, ui: &mut egui::Ui, i: usize) {
-        // Header
+        ui.add(egui::Label::new(RichText::new(&self.cfg.jobs[i].name).heading()).truncate());
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.heading(&self.cfg.jobs[i].name);
-        });
-        ui.add_space(6.0);
         self.status_card(ui, i);
         if self.cfg.jobs[i].method == Method::Image && !self.elevated {
             let has_task = self.tasks.get(&self.cfg.jobs[i].id).is_some_and(|t| t.exists);
-            ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
                 let text = if has_task {
                     "Drive images run with administrator rights through the schedule. To change this job's settings, open Robo-Backup as administrator."
                 } else {
                     "A drive image needs administrator rights to set up. Open Robo-Backup as administrator once and turn on automatic backup; after that it runs on its own."
                 };
                 ui.label(RichText::new(text).weak());
-                if ui.button("Open as administrator").clicked() {
+                if ui.button(mono("Open as administrator")).clicked() {
                     self.save();
                     if image::relaunch_as_admin("") {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -806,7 +907,7 @@ impl App {
         }
         if let Some((tone, text)) = self.notice.clone() {
             // First line is the message; further lines are technical details.
-            let (bg, fg) = tone_colors(tone, ui.visuals().dark_mode);
+            let (bg, fg) = tone_colors(tone, palette(ui));
             let mut lines = text.lines().filter(|l| !l.trim().is_empty());
             let head = lines.next().unwrap_or_default().to_string();
             let mut rest: Vec<&str> = Vec::new();
@@ -817,22 +918,21 @@ impl App {
             }
             ui.add_space(6.0);
             egui::Frame::new()
-                .fill(bg.gamma_multiply(0.6))
-                .stroke(egui::Stroke::new(1.0, fg.gamma_multiply(0.35)))
+                .fill(bg)
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                            if ui.link("Dismiss").clicked() {
+                            if ui.link(mono("Dismiss").color(fg)).clicked() {
                                 self.notice = None;
                             }
                             ui.add_space(8.0);
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(RichText::new(&head).color(fg)).wrap());
                                 for l in &rest {
-                                    ui.add(egui::Label::new(RichText::new(*l).color(fg.gamma_multiply(0.75)).size(12.5)).wrap());
+                                    ui.add(egui::Label::new(mono_small(*l).color(fg)).wrap());
                                 }
                             });
                         });
@@ -841,39 +941,37 @@ impl App {
         }
         if let Some(p) = self.restored.clone() {
             let is_resolve = self.cfg.jobs[i].source.contains("Resolve");
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            let (bg, fg) = tone_colors(Tone::Ok, palette(ui));
+            egui::Frame::new().fill(bg).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(format!("Restored to {}", p.display()));
+                ui.label(RichText::new("Restored").color(fg));
+                ui.add(egui::Label::new(mono_small(p.display().to_string()).color(fg)).wrap());
                 if is_resolve {
-                    ui.label(RichText::new("In Resolve: Project Manager > Project Libraries > Add, and choose the folder inside this one.").small());
+                    ui.label(RichText::new("In Resolve: Project Manager > Project Libraries > Add, and choose the folder inside this one.").color(fg));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Open folder").clicked() {
+                    if ui.button(mono("Open folder")).clicked() {
                         open_in_explorer(&p.display().to_string());
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(mono("Close")).clicked() {
                         self.restored = None;
                     }
                 });
             });
         }
-        ui.add_space(10.0);
 
-        self.settings_rows(ui, i);
-
-        ui.add_space(12.0);
+        theme::section(ui, "Settings", |_| ());
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0; // the rows bring their own height
+            self.settings_rows(ui, i);
+        });
         self.backups_section(ui, i);
-
-        ui.add_space(12.0);
         self.history_section(ui, i);
-
-        ui.add_space(6.0);
         self.details_section(ui, i);
 
         ui.add_space(16.0);
-        ui.separator();
         if !self.confirm_delete {
-            if ui.add_enabled(!self.busy(), egui::Button::new("Delete this job")).clicked() {
+            if ui.add_enabled(!self.busy(), egui::Button::new(mono("Delete this job"))).clicked() {
                 self.confirm_delete = true;
             }
         } else {
@@ -882,7 +980,7 @@ impl App {
                 self.cfg.jobs[i].name
             ));
             ui.horizontal(|ui| {
-                if ui.button("Delete job").clicked() {
+                if ui.button(mono("Delete job")).clicked() {
                     let j = self.cfg.jobs.remove(i);
                     if !j.task_name.is_empty() {
                         let _ = sched::delete(&j.task_name);
@@ -893,7 +991,7 @@ impl App {
                     self.backups = None;
                     self.save();
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(mono("Cancel")).clicked() {
                     self.confirm_delete = false;
                 }
             });
@@ -922,7 +1020,7 @@ impl App {
         }
         if self.edit == Some(Field::Name) {
             editor_frame(ui, |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut job.name).desired_width(300.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut job.name).font(egui::TextStyle::Monospace).desired_width(300.0));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.edit = None;
                     commit = true;
@@ -931,16 +1029,15 @@ impl App {
         }
 
         // Source
-        let src_text = if job.source.trim().is_empty() { RichText::new("Not chosen").italics() } else { RichText::new(job.source.as_str()) };
-        if row(ui, "Back up", src_text, Some(job.source.as_str()), editing == Some(Field::Source)) {
+        if row(ui, "Back up", job.source.as_str(), Some(job.source.as_str()), editing == Some(Field::Source)) {
             commit |= toggle(&mut self.edit, Field::Source);
         }
         if self.edit == Some(Field::Source) {
             editor_frame(ui, |ui| {
                 ui.horizontal(|ui| {
                     let hint = if job.method == Method::Image { "Drive to back up, like C:" } else { "Folder to back up" };
-                    ui.add(egui::TextEdit::singleline(&mut job.source).desired_width(ui.available_width() - 90.0).hint_text(hint));
-                    if ui.button("Browse…").clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut job.source).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - 88.0).hint_text(hint));
+                    if ui.button(mono("Browse…")).clicked() {
                         if let Some(p) = pick_folder(&job.source, hint) {
                             job.source = p;
                         }
@@ -950,7 +1047,7 @@ impl App {
                     if let Some(d) = store::drive_of(&job.source) {
                         job.source = d;
                     }
-                    ui.label(RichText::new("The whole drive is imaged, plus whatever Windows needs to start (boot and recovery partitions).").small().weak());
+                    hint(ui, "The whole drive is imaged, plus whatever Windows needs to start (boot and recovery partitions).");
                 }
                 if let Some(lib) = &resolve_lib {
                     let lib_s = lib.display().to_string();
@@ -973,16 +1070,15 @@ impl App {
         }
 
         // Destination
-        let dst_text = if job.dest.trim().is_empty() { RichText::new("Not chosen").italics() } else { RichText::new(job.dest.as_str()) };
-        if row(ui, "To", dst_text, Some(job.dest.as_str()), editing == Some(Field::Dest)) {
+        if row(ui, "To", job.dest.as_str(), Some(job.dest.as_str()), editing == Some(Field::Dest)) {
             commit |= toggle(&mut self.edit, Field::Dest);
         }
         if self.edit == Some(Field::Dest) {
             editor_frame(ui, |ui| {
                 ui.horizontal(|ui| {
                     let hint = if job.method == Method::Image { "Backup drive, like H:" } else { "Where to save the backup" };
-                    ui.add(egui::TextEdit::singleline(&mut job.dest).desired_width(ui.available_width() - 90.0).hint_text(hint));
-                    if ui.button("Browse…").clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut job.dest).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - 88.0).hint_text(hint));
+                    if ui.button(mono("Browse…")).clicked() {
                         if let Some(p) = pick_folder(&job.dest, hint) {
                             job.dest = p;
                         }
@@ -992,10 +1088,10 @@ impl App {
                     if let Some(d) = store::drive_of(&job.dest) {
                         job.dest = d;
                     }
-                    ui.label(RichText::new("Windows saves the image in a WindowsImageBackup folder on this drive. Best on a drive used only for backups.").small().weak());
+                    hint(ui, "Windows saves the image in a WindowsImageBackup folder on this drive. Best on a drive used only for backups.");
                 }
                 if let Some(p) = job.problem() {
-                    ui.colored_label(ui.visuals().warn_fg_color, p);
+                    warning(ui, p);
                 }
             });
         }
@@ -1028,23 +1124,23 @@ impl App {
                 ui.add_space(4.0);
                 match job.method {
                     Method::Zip => {
-                        ui.label(RichText::new(format!("Files are named like {}_2026-11-18_0400.zip", job.prefix)).small().weak());
+                        hint(ui, format!("Files are named like {}_2026-11-18_0400.zip", job.prefix));
                     }
                     Method::Image => {
                         if let (Some(s), Some(d)) = (store::drive_of(&job.source), store::drive_of(&job.dest)) {
                             let cmd = format!("wbadmin {}", image::wbadmin_args(&s, &d).join(" "));
-                            ui.label(RichText::new(cmd).monospace().small());
+                            ui.add(egui::Label::new(mono_small(cmd)).wrap());
                         }
                         if !self.elevated {
-                            ui.colored_label(ui.visuals().warn_fg_color, "Needs administrator rights to set up: use \"Open as administrator\" above.");
+                            warning(ui, "Needs administrator rights to set up: use \"Open as administrator\" above.");
                         }
                     }
                     Method::Mirror | Method::Copy => {
                         if job.method == Method::Mirror {
-                            ui.colored_label(ui.visuals().warn_fg_color, "Mirror deletes files in the backup that no longer exist in the source.");
+                            warning(ui, "Mirror deletes files in the backup that no longer exist in the source.");
                         }
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Robocopy options (hover for help)").strong());
+                        ui.label(theme::caps("Robocopy options", palette(ui).muted));
                         let o = &mut job.robo;
                         ui.columns(2, |c| {
                             checkbox_help(&mut c[0], &mut o.skip_older, "Don't overwrite newer files", help::SKIP_OLDER);
@@ -1067,7 +1163,7 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Extra robocopy options").on_hover_text(help::EXTRA);
-                            ui.add(egui::TextEdit::singleline(&mut o.extra).desired_width(240.0).hint_text("/COPY:DAT")).on_hover_text(help::EXTRA);
+                            ui.add(egui::TextEdit::singleline(&mut o.extra).font(egui::TextStyle::Monospace).desired_width(240.0).hint_text("/COPY:DAT")).on_hover_text(help::EXTRA);
                         });
                         egui::CollapsingHeader::new("Show command").id_salt("cmd").show(ui, |ui| {
                             let cmd = format!("robocopy {}", engine::robo_args(job, Purpose::Display).join(" "));
@@ -1092,7 +1188,7 @@ impl App {
             "Only when I press Back up now".into()
         };
         let task_hint = "Runs as a Windows scheduled task, in the background, even when Robo-Backup is closed. If the PC is off or asleep at that time, the backup runs as soon as it's back on.";
-        if row(ui, "When", when_text, Some(task_hint), editing == Some(Field::When)) {
+        if row(ui, "When", &when_text, Some(task_hint), editing == Some(Field::When)) {
             commit |= toggle(&mut self.edit, Field::When);
         }
         if self.edit == Some(Field::When) {
@@ -1110,9 +1206,11 @@ impl App {
                             Repeat::Daily => Weekday::Sunday,
                         };
                         ui.radio_value(&mut weekly, false, "Every day");
+                        ui.add_space(12.0);
                         ui.radio_value(&mut weekly, true, "Every week on");
                         ui.add_enabled_ui(weekly, |ui| {
                             egui::ComboBox::from_id_salt("day").selected_text(day.name()).show_ui(ui, |ui| {
+                                ui.visuals_mut().selection.stroke.color = palette(ui).text;
                                 for d in Weekday::ALL {
                                     ui.selectable_value(&mut day, d, d.name());
                                 }
@@ -1122,13 +1220,13 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         ui.label("at");
-                        ui.add(egui::TextEdit::singleline(&mut job.schedule.time).desired_width(50.0).hint_text("04:00"));
+                        ui.add(egui::TextEdit::singleline(&mut job.schedule.time).font(egui::TextStyle::Monospace).desired_width(70.0).hint_text("04:00"));
                         if sched::parse_time(&job.schedule.time).is_none() {
-                            ui.colored_label(ui.visuals().warn_fg_color, "Use 24-hour time, like 04:00");
+                            warning(ui, "Use 24-hour time, like 04:00");
                         }
                     });
                 });
-                ui.label(RichText::new("Saved to Windows Task Scheduler when you press Done.").small().weak());
+                hint(ui, "Saved to Windows Task Scheduler when you press Done.");
             });
         }
 
@@ -1136,7 +1234,7 @@ impl App {
         if job.method == Method::Zip {
             let keep_text = format!("Last {} backups and {} weekly copies", job.keep_daily.max(1), job.keep_weekly);
             let keep_help = "After each backup, older zips are deleted except:\n• the newest N backups\n• the newest backup from each of the last N Sundays\nSo with 7 and 4 you can go back a week day by day, and a month week by week.";
-            if row(ui, "Keep", keep_text, Some(keep_help), editing == Some(Field::Keep)) {
+            if row(ui, "Keep", &keep_text, Some(keep_help), editing == Some(Field::Keep)) {
                 commit |= toggle(&mut self.edit, Field::Keep);
             }
             if self.edit == Some(Field::Keep) {
@@ -1157,7 +1255,7 @@ impl App {
             let d = store::drive_of(&job.dest).unwrap_or_else(|| "the backup drive".into());
             let keep_text = format!("As many versions as fit in {}% of {d}", job.image_space_pct);
             let keep_help = "Every image after the first only stores what changed. Older versions are kept until they fill this share of the backup drive; then Windows deletes the oldest first, so you always have the most recent ones.\nThe newest version is always a complete image.";
-            if row(ui, "Keep", keep_text, Some(keep_help), editing == Some(Field::Keep)) {
+            if row(ui, "Keep", &keep_text, Some(keep_help), editing == Some(Field::Keep)) {
                 commit |= toggle(&mut self.edit, Field::Keep);
             }
             if self.edit == Some(Field::Keep) {
@@ -1169,7 +1267,7 @@ impl App {
                     })
                     .response
                     .on_hover_text(keep_help);
-                    ui.label(RichText::new("Applied at the start of each backup.").small().weak());
+                    hint(ui, "Applied at the start of each backup.");
                 });
             }
         }
@@ -1183,19 +1281,23 @@ impl App {
         }
         let ex_text = {
             let n = robo::split_list(&job.exclude_files).len() + robo::split_list(&job.exclude_dirs).len();
-            if n == 0 { "Nothing".to_string() } else { format!("{n} rule(s)") }
+            match n {
+                0 => "Nothing".to_string(),
+                1 => "1 rule".to_string(),
+                _ => format!("{n} rules"),
+            }
         };
-        if row(ui, "Leave out", ex_text, Some("Files and folders that are skipped"), editing == Some(Field::Exclude)) {
+        if row(ui, "Leave out", &ex_text, Some("Files and folders that are skipped"), editing == Some(Field::Exclude)) {
             commit |= toggle(&mut self.edit, Field::Exclude);
         }
         if self.edit == Some(Field::Exclude) {
             editor_frame(ui, |ui| {
                 egui::Grid::new("ex").num_columns(2).show(ui, |ui| {
                     ui.label("Files").on_hover_text(help::EXCLUDE_FILES);
-                    ui.add(egui::TextEdit::singleline(&mut job.exclude_files).desired_width(320.0).hint_text("*.tmp; Thumbs.db")).on_hover_text(help::EXCLUDE_FILES);
+                    ui.add(egui::TextEdit::singleline(&mut job.exclude_files).font(egui::TextStyle::Monospace).desired_width(320.0).hint_text("*.tmp; Thumbs.db")).on_hover_text(help::EXCLUDE_FILES);
                     ui.end_row();
                     ui.label("Folders").on_hover_text(help::EXCLUDE_DIRS);
-                    ui.add(egui::TextEdit::singleline(&mut job.exclude_dirs).desired_width(320.0).hint_text("CacheClip; .gallery")).on_hover_text(help::EXCLUDE_DIRS);
+                    ui.add(egui::TextEdit::singleline(&mut job.exclude_dirs).font(egui::TextStyle::Monospace).desired_width(320.0).hint_text("CacheClip; .gallery")).on_hover_text(help::EXCLUDE_DIRS);
                     ui.end_row();
                 });
             });
@@ -1216,9 +1318,8 @@ impl App {
             return;
         }
         if job.method != Method::Zip {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Backup folder").strong());
-                if ui.link("Open").clicked() {
+            theme::section(ui, "Backup", |ui| {
+                if ui.link(mono("Open folder")).clicked() {
                     open_in_explorer(job.dest.trim());
                 }
             });
@@ -1228,13 +1329,10 @@ impl App {
             self.backups = Some((job.id.clone(), engine::list_backups(&job), Instant::now()));
         }
         let list = self.backups.as_ref().unwrap().1.clone();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Backups ({})", list.len())).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.link("Show in folder").clicked() {
-                    open_in_explorer(job.dest.trim());
-                }
-            });
+        theme::section(ui, &format!("Backups · {}", list.len()), |ui| {
+            if ui.link(mono("Open folder")).clicked() {
+                open_in_explorer(job.dest.trim());
+            }
         });
         if list.is_empty() {
             ui.label(RichText::new("No backups in this folder yet.").weak());
@@ -1242,26 +1340,30 @@ impl App {
         }
         let now = now();
         let mut restore: Option<PathBuf> = None;
-        egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::Grid::new("bk").num_columns(4).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
-                for b in list.iter().take(30) {
-                    ui.label(list_label(b.time, now)).on_hover_text(b.path.display().to_string());
-                    ui.label(RichText::new(human_bytes(b.size)).weak());
+        let p = palette(ui);
+        let busy = self.busy();
+        theme::well(ui, |ui| {
+            for b in list.iter().take(30) {
+                theme::list_row(ui, |ui| {
+                    theme::cell(ui, 150.0, mono(list_label(b.time, now))).on_hover_text(b.path.display().to_string());
+                    theme::cell(ui, 80.0, mono(format!("{:>8}", human_bytes(b.size))).color(p.muted));
                     if b.weekly {
-                        ui.label(RichText::new("weekly").small().weak()).on_hover_text("Kept as one of the weekly copies");
-                    } else {
-                        ui.label("");
+                        ui.label(mono_small("weekly").color(p.muted)).on_hover_text("Kept as one of the weekly copies");
                     }
-                    if ui.add_enabled(!self.busy(), egui::Button::new("Restore…").small())
-                        .on_hover_text("Unzips this backup into a folder you choose. Nothing existing is overwritten.")
-                        .clicked()
-                    {
-                        restore = Some(b.path.clone());
-                    }
-                    ui.end_row();
-                }
-            });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if ui
+                                .link(mono("Restore…"))
+                                .on_hover_text("Unzips this backup into a folder you choose. Nothing existing is overwritten.")
+                                .on_disabled_hover_text("Another backup or restore is running.")
+                                .clicked()
+                            {
+                                restore = Some(b.path.clone());
+                            }
+                        });
+                    });
+                });
+            }
         });
         if let Some(zip) = restore {
             if let Some(into) = pick_folder("", "Restore into which folder? (a new subfolder is created)") {
@@ -1275,60 +1377,56 @@ impl App {
     fn image_versions_section(&mut self, ui: &mut egui::Ui, job: &Job) {
         let v = store::load_image_versions(&job.id);
         let d = store::drive_of(&job.dest).unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Image versions on {d} ({})", v.versions.len())).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.link("Show drive").clicked() {
-                    open_in_explorer(&format!("{d}\\"));
-                }
-            });
+        theme::section(ui, &format!("Image versions on {d} · {}", v.versions.len()), |ui| {
+            if ui.link(mono("Open drive")).clicked() {
+                open_in_explorer(&format!("{d}\\"));
+            }
         });
         if let Some((free, total)) = image::disk_space(&d) {
             let used = total.saturating_sub(free);
             let frac = if total > 0 { used as f32 / total as f32 } else { 0.0 };
-            ui.add(egui::ProgressBar::new(frac).text(format!("{d} {} used · {} free of {}", human_bytes(used), human_bytes(free), human_bytes(total))))
-                .on_hover_text(format!("Older versions may use up to {}% of the drive. When that's full, the oldest are deleted first.", job.image_space_pct));
+            let tip = format!("Older versions may use up to {}% of the drive. When that's full, the oldest are deleted first.", job.image_space_pct);
+            theme::bar(ui, frac, palette(ui).muted).on_hover_text(&tip);
+            ui.label(mono_small(format!("{} used · {} free of {}", human_bytes(used), human_bytes(free), human_bytes(total))).weak()).on_hover_text(tip);
         }
         if v.versions.is_empty() {
             ui.label(RichText::new("No image versions recorded yet. The list is read after each backup.").weak());
             return;
         }
         let now = now();
-        egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::Grid::new(("iv", &job.id)).num_columns(2).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
-                for (n, s) in v.versions.iter().take(30).enumerate() {
-                    let t = NaiveDateTime::parse_from_str(&format!("{s}:00"), "%Y-%m-%d %H:%M:%S").ok();
-                    ui.label(t.map(|t| list_label(t, now)).unwrap_or_else(|| s.clone()));
-                    ui.label(RichText::new(if n == 0 { "newest" } else if n + 1 == v.versions.len() { "oldest, deleted first" } else { "" }).small().weak());
-                    ui.end_row();
-                }
-            });
+        theme::well(ui, |ui| {
+            for (n, s) in v.versions.iter().take(30).enumerate() {
+                let t = NaiveDateTime::parse_from_str(&format!("{s}:00"), "%Y-%m-%d %H:%M:%S").ok();
+                theme::list_row(ui, |ui| {
+                    theme::cell(ui, 150.0, mono(t.map(|t| list_label(t, now)).unwrap_or_else(|| s.clone())));
+                    ui.label(mono_small(if n == 0 { "newest" } else if n + 1 == v.versions.len() { "oldest, deleted first" } else { "" }).weak());
+                });
+            }
         });
         let checked = NaiveDateTime::parse_from_str(&v.checked, "%Y-%m-%d %H:%M:%S").ok().map(|t| when_past(t, now)).unwrap_or_default();
-        ui.label(RichText::new(format!("Checked {checked}. To restore: Windows Recovery > Troubleshoot > System Image Recovery, or Disk Management > Attach VHD to get single files out.")).small().weak());
+        hint(ui, format!("Checked {checked}. To restore: Windows Recovery > Troubleshoot > System Image Recovery, or Disk Management > Attach VHD to get single files out."));
     }
 
     fn history_section(&mut self, ui: &mut egui::Ui, i: usize) {
         let id = self.cfg.jobs[i].id.clone();
         let hist = self.states.get(&id).map(|s| s.history.clone()).unwrap_or_default();
         let now = now();
-        egui::CollapsingHeader::new(RichText::new("Run history").strong()).id_salt(("hist", &id)).default_open(true).show(ui, |ui| {
+        theme::fold(ui, ("hist", &id), "Run history", true, false, |ui| {
             if hist.is_empty() {
                 ui.label(RichText::new("No runs yet. Scheduled runs show up here, even ones that ran while Robo-Backup was closed.").weak());
                 return;
             }
-            let dark = ui.visuals().dark_mode;
-            egui::Grid::new(("hg", &id)).num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
+            let p = palette(ui);
+            theme::well(ui, |ui| {
                 for r in hist.iter().take(10) {
                     let t = r.finished_time().map(|t| list_label(t, now)).unwrap_or_else(|| r.finished.clone());
-                    ui.label(t);
-                    ui.label(RichText::new(if r.scheduled { "Scheduled" } else { "Manual" }).weak());
                     let tone = if !r.ok { Tone::Error } else if r.warnings > 0 { Tone::Warn } else { Tone::Ok };
-                    let (_, fg) = tone_colors(tone, dark);
-                    ui.colored_label(fg, if !r.ok { "Failed" } else if r.warnings > 0 { "Problems" } else { "OK" });
-                    ui.add(egui::Label::new(RichText::new(&r.message).weak()).truncate());
-                    ui.end_row();
+                    theme::list_row(ui, |ui| {
+                        theme::cell(ui, 150.0, mono(t));
+                        theme::cell(ui, 80.0, mono(if r.scheduled { "Scheduled" } else { "Manual" }).color(p.muted));
+                        theme::cell(ui, 72.0, mono(if !r.ok { "Failed" } else if r.warnings > 0 { "Problems" } else { "OK" }).color(tone_text(tone, p)));
+                        ui.add(egui::Label::new(mono(&r.message).color(p.muted)).truncate()).on_hover_text(&r.message);
+                    });
                 }
             });
         });
@@ -1337,36 +1435,33 @@ impl App {
     fn details_section(&mut self, ui: &mut egui::Ui, i: usize) {
         let id = self.cfg.jobs[i].id.clone();
         let running_here = self.run.as_ref().is_some_and(|r| r.job_id == id);
-        let mut h = egui::CollapsingHeader::new(RichText::new("Details and log").strong()).id_salt(("det", &id));
-        if self.open_details {
-            h = h.open(Some(true));
-            self.open_details = false;
-        }
-        h.show(ui, |ui| {
+        let open = std::mem::take(&mut self.open_details);
+        theme::fold(ui, ("det", &id), "Details and log", false, open, |ui| {
             let lines: Vec<String> = if running_here || !self.live_log.is_empty() {
                 self.live_log.iter().cloned().collect()
             } else {
                 store::log_tail(&id, 80)
             };
             ui.horizontal(|ui| {
-                if ui.small_button("Copy").clicked() {
+                if ui.button(mono("Copy log")).clicked() {
                     ui.ctx().copy_text(lines.join("\r\n"));
                 }
-                if ui.small_button("Open log file").clicked() {
+                if ui.button(mono("Open log file")).clicked() {
                     open_in_explorer(&store::log_path(&id).display().to_string());
                 }
-                let info = self.tasks.get(&id).cloned().unwrap_or_default();
-                if info.exists {
-                    ui.label(RichText::new(format!("Windows task: next run {} · last run {} (result {}) · {}", info.next_run, info.last_run, info.last_result, info.logon_mode)).small().weak())
-                        .on_hover_text(&self.cfg.jobs[i].task_name);
-                }
             });
-            egui::ScrollArea::vertical().max_height(220.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+            let info = self.tasks.get(&id).cloned().unwrap_or_default();
+            if info.exists {
+                let text = format!("Windows task: next run {} · last run {} (result {}) · {}", info.next_run, info.last_run, info.last_result, info.logon_mode);
+                ui.add(egui::Label::new(mono_small(text).weak()).wrap()).on_hover_text(&self.cfg.jobs[i].task_name);
+            }
+            theme::well(ui, |ui| egui::ScrollArea::vertical().max_height(220.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                 if lines.is_empty() {
                     ui.label(RichText::new("Nothing logged yet.").weak());
                 }
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for l in &lines {
-                    let t = RichText::new(l).monospace().size(12.0);
+                    let t = mono_small(l);
                     if l.contains("ERROR") || l.contains("FAILED") {
                         ui.label(t.color(ui.visuals().error_fg_color));
                     } else if l.contains("WARN") {
@@ -1375,7 +1470,7 @@ impl App {
                         ui.label(t);
                     }
                 }
-            });
+            }));
         });
     }
 }
@@ -1391,16 +1486,26 @@ impl eframe::App for App {
             Duration::from_secs(5)
         });
 
-        egui::Panel::left("jobs").resizable(false).default_size(210.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.label(RichText::new(format!("Robo-Backup v{VERSION}")).small().weak());
+        let pct = self.run.as_ref().and_then(|r| r.fraction()).map(|f| (f * 100.0) as u32);
+        let title = window_title(pct);
+        if title != self.title {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+
+        let p = palette(ui);
+        let bar = |x: i8| egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(x, 0));
+        egui::Panel::top("header").exact_size(40.0).resizable(false).frame(bar(16)).show(ui, |ui| self.header(ui, pct));
+        egui::Panel::left("jobs").resizable(false).exact_size(240.0).frame(bar(12)).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.sidebar(ui);
+                ui.add_space(12.0);
             });
         });
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(bar(0)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin { left: 4, right: 18, top: 0, bottom: 12 }).show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(760.0));
+                egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 20, top: 14, bottom: 20 }).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width().min(800.0));
                     match self.sel {
                         Some(i) if i < self.cfg.jobs.len() => self.job_view(ui, i),
                         _ => self.welcome(ui),
@@ -1460,9 +1565,11 @@ fn main() {
         std::process::exit(code);
     }
 
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("icon");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Robo-Backup v{VERSION}"))
+            .with_title(window_title(None))
+            .with_icon(icon)
             .with_inner_size([980.0, 820.0])
             .with_min_inner_size([720.0, 520.0]),
         ..Default::default()
@@ -1471,10 +1578,7 @@ fn main() {
         "Robo-Backup",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.global_style_mut(|s| {
-                s.spacing.item_spacing = egui::vec2(8.0, 7.0);
-                s.spacing.button_padding = egui::vec2(10.0, 5.0);
-            });
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     );
