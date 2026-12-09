@@ -1,4 +1,4 @@
-// Robo-Backup v0.5.0 - folder backup tool with scheduled background runs.
+// Robo-Backup v0.6.0 - folder backup tool with scheduled background runs.
 //
 //   robo-backup.exe              opens the window
 //   robo-backup.exe --run <id>   runs one backup job without a window
@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use store::{Config, Job, Method, Repeat, RunRecord, State, Weekday};
-use theme::{mono, mono_small, palette, Palette};
+use theme::{palette, Palette};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -606,12 +606,12 @@ fn open_in_explorer(path: &str) {
 fn row(ui: &mut egui::Ui, label: &str, value: &str, hover: Option<&str>, editing: bool) -> bool {
     let mut clicked = false;
     let p = palette(ui);
-    ui.horizontal(|ui| {
+    theme::list_row(ui, |ui| {
         ui.spacing_mut().interact_size.y = 20.0;
-        theme::cell(ui, 90.0, mono(label).color(p.muted));
+        theme::cell(ui, 90.0, RichText::new(label).color(p.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // While a row is open, Done is the thing to press
-            let link = if editing { mono("Done").color(p.accent_text) } else { mono("Change") };
+            let link = if editing { RichText::new("Done").color(p.accent_text) } else { RichText::new("Change") };
             if ui.link(link).clicked() {
                 clicked = true;
             }
@@ -620,9 +620,9 @@ fn row(ui: &mut egui::Ui, label: &str, value: &str, hover: Option<&str>, editing
                 let empty = value.trim().is_empty();
                 let is_path = value.contains('\\');
                 let text = match () {
-                    _ if empty => mono("Not chosen").color(p.muted),
-                    _ if is_path => mono(theme::fit_path(ui, value, ui.available_width())),
-                    _ => mono(value),
+                    _ if empty => RichText::new("Not chosen").color(p.muted),
+                    _ if is_path => RichText::new(theme::fit_path(ui, value, ui.available_width())),
+                    _ => RichText::new(value),
                 };
                 let r = ui.add(egui::Label::new(text).truncate());
                 if let Some(h) = hover.filter(|h| !h.trim().is_empty()) {
@@ -634,19 +634,32 @@ fn row(ui: &mut egui::Ui, label: &str, value: &str, hover: Option<&str>, editing
     clicked
 }
 
-/// Box that opens under a row. Everything in it is mono, except hints.
+/// Box that opens under a row.
 fn editor_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let p = palette(ui);
-    egui::Frame::new().fill(p.control).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(6.0).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(p.control).stroke(egui::Stroke::new(1.0, p.line)).corner_radius(8.0).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.style_mut().override_text_style = Some(egui::TextStyle::Monospace);
         theme::field_borders(ui);
+        theme::on_card(ui);
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = p.bg;
         ui.visuals_mut().widgets.inactive.bg_fill = p.well;
         add(ui)
     });
     ui.add_space(4.0);
+}
+
+/// A button in an editor box. Fields there have the strong border; a button keeps its own.
+fn editor_button(ui: &mut egui::Ui, button: egui::Button<'static>) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke.color = palette(ui).control_line;
+        ui.add(button)
+    })
+    .inner
+}
+
+/// Facts under a headline and notes in a list: one size down.
+fn small(text: impl Into<String>) -> RichText {
+    RichText::new(text).small()
 }
 
 fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
@@ -658,7 +671,7 @@ fn warning(ui: &mut egui::Ui, text: impl Into<String>) {
 }
 
 fn checkbox_help(ui: &mut egui::Ui, v: &mut bool, label: &str, help: &str) {
-    ui.checkbox(v, label).on_hover_text(help);
+    theme::checks(ui, |ui| ui.checkbox(v, label)).on_hover_text(help);
 }
 
 // ---------------------------------------------------------------------------
@@ -692,10 +705,11 @@ impl App {
         ui.horizontal_centered(|ui| {
             theme::dot(ui, p.accent);
             ui.add_space(4.0);
-            ui.label(theme::strong("ROBO-BACKUP", 14.0).extra_letter_spacing(2.0));
-            ui.label(mono_small(format!("v{VERSION}")).color(p.muted));
+            ui.label(theme::strong("Robo-Backup", 13.0));
+            ui.add_space(4.0);
+            ui.label(small(format!("v{VERSION}")).color(p.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(theme::caps(&token, color));
+                ui.label(theme::label(&token, color));
             });
         });
     }
@@ -721,18 +735,18 @@ impl App {
                     _ if ui.response().hovered() => p.control,
                     _ => Color32::TRANSPARENT,
                 };
-                egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                egui::Frame::new().fill(fill).corner_radius(8.0).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.spacing_mut().interact_size.y = 16.0;
-                    ui.add(egui::Label::new(theme::strong(&j.name, 14.0)).truncate());
+                    ui.add(egui::Label::new(theme::strong(&j.name, 13.0)).truncate());
                     ui.horizontal(|ui| {
                         let (text, color) = match busy_text {
                             Some(t) => (t, p.accent_text),
                             None => (st.short.as_str(), tone_text(st.tone, p)),
                         };
                         theme::dot(ui, color);
-                        ui.label(mono_small(text).color(color));
+                        ui.label(small(text).color(color));
                     });
                 });
             });
@@ -752,7 +766,7 @@ impl App {
             }
         }
         ui.add_space(8.0);
-        if ui.button(mono("New backup job")).clicked() {
+        if ui.add(theme::button("New backup job")).clicked() {
             self.new_job(false);
         }
     }
@@ -768,7 +782,7 @@ impl App {
                 self.new_job(true);
             }
             ui.add_space(6.0);
-            let other = if self.resolve_lib.is_some() { egui::Button::new(mono("Choose another folder")) } else { theme::primary(ui, "Choose a folder") };
+            let other = if self.resolve_lib.is_some() { theme::button("Choose another folder") } else { theme::primary(ui, "Choose a folder") };
             if ui.add(other).clicked() {
                 self.new_job(false);
             }
@@ -790,15 +804,18 @@ impl App {
         let can_run = job.problem().is_none() && !self.busy() && background.is_none();
         let mut start = false;
         let mut stop = false;
-        egui::Frame::new().fill(bg).corner_radius(6.0).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+        egui::Frame::new().fill(bg).corner_radius(8.0).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
+            if tone == Tone::Neutral {
+                theme::on_card(ui);
+            }
             if let Some(r) = running {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(16.0).color(p.accent));
-                    ui.add(egui::Label::new(theme::strong(&r.phase, 16.0).color(fg)).truncate());
+                    ui.add(egui::Label::new(theme::strong(&r.phase, 15.0).color(fg)).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(mono("Stop")).clicked() {
+                        if ui.add(theme::button("Stop")).clicked() {
                             stop = true;
                         }
                     });
@@ -810,19 +827,19 @@ impl App {
                         ui.spacing_mut().interact_size.y = 18.0;
                         // Drive images report a percentage only (total 100, no files).
                         if !(files == 0 && bytes == 100) {
-                            ui.label(mono_small(format!("{} of {} files · {} of {}", r.done.0, files, human_bytes(r.done.1), human_bytes(bytes))).color(p.muted));
+                            ui.label(small(format!("{} of {} files · {} of {}", r.done.0, files, human_bytes(r.done.1), human_bytes(bytes))).color(p.muted));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(mono_small(format!("{:.0}%", (frac * 100.0).floor())));
+                            ui.label(small(format!("{:.0}%", (frac * 100.0).floor())));
                         });
                     });
                 }
             } else if let Some(progress) = &background {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(16.0).color(p.accent));
-                    ui.label(theme::strong("Backing up in the background", 16.0).color(fg));
+                    ui.label(theme::strong("Backing up in the background", 15.0).color(fg));
                 });
-                ui.label(mono(progress).color(fg));
+                ui.label(RichText::new(progress).color(fg));
                 if let Some(pct) = background_percent(progress) {
                     ui.add_space(2.0);
                     theme::bar(ui, pct / 100.0, p.accent);
@@ -832,10 +849,10 @@ impl App {
             } else {
                 // Text gets the full width; the buttons sit on their own row
                 // below it, so long messages never run under them.
-                ui.add(egui::Label::new(theme::strong(&st.title, 16.0).color(fg)).wrap());
+                ui.add(egui::Label::new(theme::strong(&st.title, 15.0).color(fg)).wrap());
                 ui.add(egui::Label::new(RichText::new(&st.detail).color(fg)).wrap());
                 if !st.scheduled.is_empty() {
-                    ui.label(mono_small(&st.scheduled).color(fg))
+                    ui.label(small(&st.scheduled).color(fg))
                         .on_hover_text("Runs started by Windows Task Scheduler in the background, read from the job's run history.");
                 }
                 ui.add_space(8.0);
@@ -847,7 +864,7 @@ impl App {
                         } else {
                             ("Fix", "Registers this job's scheduled task in Windows again, so it starts this copy of Robo-Backup.")
                         };
-                        let b = if self.busy() { egui::Button::new(mono(label)) } else { theme::primary(ui, label) };
+                        let b = if self.busy() { theme::button(label) } else { theme::primary(ui, label) };
                         if ui.add_enabled(!self.busy(), b).on_hover_text(hover).clicked() {
                             if admin {
                                 fix_admin = true;
@@ -858,7 +875,7 @@ impl App {
                     }
                     // Lit only when a backup is what's needed, and can work
                     let lit = can_run && !needs_fix && st.tone != Tone::Ok && engine::dest_drive_available(&job.dest);
-                    let b = if lit { theme::primary(ui, "Back up now") } else { egui::Button::new(mono("Back up now")) };
+                    let b = if lit { theme::primary(ui, "Back up now") } else { theme::button("Back up now") };
                     let why = job.problem().unwrap_or_else(|| "Another backup or restore is running.".into());
                     if ui.add_enabled(can_run, b).on_disabled_hover_text(why).clicked() {
                         start = true;
@@ -895,7 +912,7 @@ impl App {
                     "A drive image needs administrator rights to set up. Open Robo-Backup as administrator once and turn on automatic backup; after that it runs on its own."
                 };
                 ui.label(RichText::new(text).weak());
-                if ui.button(mono("Open as administrator")).clicked() {
+                if ui.add(theme::button("Open as administrator")).clicked() {
                     self.save();
                     if image::relaunch_as_admin("") {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -919,20 +936,20 @@ impl App {
             ui.add_space(6.0);
             egui::Frame::new()
                 .fill(bg)
-                .corner_radius(6.0)
+                .corner_radius(8.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                            if ui.link(mono("Dismiss").color(fg)).clicked() {
+                            if ui.link(RichText::new("Dismiss").color(fg)).clicked() {
                                 self.notice = None;
                             }
                             ui.add_space(8.0);
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(RichText::new(&head).color(fg)).wrap());
                                 for l in &rest {
-                                    ui.add(egui::Label::new(mono_small(*l).color(fg)).wrap());
+                                    ui.add(egui::Label::new(small(*l).color(fg)).wrap());
                                 }
                             });
                         });
@@ -942,18 +959,18 @@ impl App {
         if let Some(p) = self.restored.clone() {
             let is_resolve = self.cfg.jobs[i].source.contains("Resolve");
             let (bg, fg) = tone_colors(Tone::Ok, palette(ui));
-            egui::Frame::new().fill(bg).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            egui::Frame::new().fill(bg).corner_radius(8.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Restored").color(fg));
-                ui.add(egui::Label::new(mono_small(p.display().to_string()).color(fg)).wrap());
+                ui.add(egui::Label::new(small(p.display().to_string()).color(fg)).wrap());
                 if is_resolve {
                     ui.label(RichText::new("In Resolve: Project Manager > Project Libraries > Add, and choose the folder inside this one.").color(fg));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button(mono("Open folder")).clicked() {
+                    if ui.add(theme::button("Open folder")).clicked() {
                         open_in_explorer(&p.display().to_string());
                     }
-                    if ui.button(mono("Close")).clicked() {
+                    if ui.add(theme::button("Close")).clicked() {
                         self.restored = None;
                     }
                 });
@@ -971,7 +988,7 @@ impl App {
 
         ui.add_space(16.0);
         if !self.confirm_delete {
-            if ui.add_enabled(!self.busy(), egui::Button::new(mono("Delete this job"))).clicked() {
+            if ui.add_enabled(!self.busy(), theme::button("Delete this job")).clicked() {
                 self.confirm_delete = true;
             }
         } else {
@@ -980,7 +997,7 @@ impl App {
                 self.cfg.jobs[i].name
             ));
             ui.horizontal(|ui| {
-                if ui.button(mono("Delete job")).clicked() {
+                if ui.add(theme::button("Delete job")).clicked() {
                     let j = self.cfg.jobs.remove(i);
                     if !j.task_name.is_empty() {
                         let _ = sched::delete(&j.task_name);
@@ -991,7 +1008,7 @@ impl App {
                     self.backups = None;
                     self.save();
                 }
-                if ui.button(mono("Cancel")).clicked() {
+                if ui.add(theme::button("Cancel")).clicked() {
                     self.confirm_delete = false;
                 }
             });
@@ -1020,7 +1037,7 @@ impl App {
         }
         if self.edit == Some(Field::Name) {
             editor_frame(ui, |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut job.name).font(egui::TextStyle::Monospace).desired_width(300.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut job.name).desired_width(300.0));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.edit = None;
                     commit = true;
@@ -1036,8 +1053,8 @@ impl App {
             editor_frame(ui, |ui| {
                 ui.horizontal(|ui| {
                     let hint = if job.method == Method::Image { "Drive to back up, like C:" } else { "Folder to back up" };
-                    ui.add(egui::TextEdit::singleline(&mut job.source).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - 88.0).hint_text(hint));
-                    if ui.button(mono("Browse…")).clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut job.source).desired_width(ui.available_width() - 90.0).hint_text(hint));
+                    if editor_button(ui, theme::button("Browse…")).clicked() {
                         if let Some(p) = pick_folder(&job.source, hint) {
                             job.source = p;
                         }
@@ -1077,8 +1094,8 @@ impl App {
             editor_frame(ui, |ui| {
                 ui.horizontal(|ui| {
                     let hint = if job.method == Method::Image { "Backup drive, like H:" } else { "Where to save the backup" };
-                    ui.add(egui::TextEdit::singleline(&mut job.dest).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - 88.0).hint_text(hint));
-                    if ui.button(mono("Browse…")).clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut job.dest).desired_width(ui.available_width() - 90.0).hint_text(hint));
+                    if editor_button(ui, theme::button("Browse…")).clicked() {
                         if let Some(p) = pick_folder(&job.dest, hint) {
                             job.dest = p;
                         }
@@ -1129,7 +1146,7 @@ impl App {
                     Method::Image => {
                         if let (Some(s), Some(d)) = (store::drive_of(&job.source), store::drive_of(&job.dest)) {
                             let cmd = format!("wbadmin {}", image::wbadmin_args(&s, &d).join(" "));
-                            ui.add(egui::Label::new(mono_small(cmd)).wrap());
+                            ui.add(egui::Label::new(small(cmd)).wrap());
                         }
                         if !self.elevated {
                             warning(ui, "Needs administrator rights to set up: use \"Open as administrator\" above.");
@@ -1140,7 +1157,7 @@ impl App {
                             warning(ui, "Mirror deletes files in the backup that no longer exist in the source.");
                         }
                         ui.add_space(4.0);
-                        ui.label(theme::caps("Robocopy options", palette(ui).muted));
+                        ui.label(theme::label("Robocopy options", palette(ui).muted));
                         let o = &mut job.robo;
                         ui.columns(2, |c| {
                             checkbox_help(&mut c[0], &mut o.skip_older, "Don't overwrite newer files", help::SKIP_OLDER);
@@ -1163,12 +1180,12 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Extra robocopy options").on_hover_text(help::EXTRA);
-                            ui.add(egui::TextEdit::singleline(&mut o.extra).font(egui::TextStyle::Monospace).desired_width(240.0).hint_text("/COPY:DAT")).on_hover_text(help::EXTRA);
+                            ui.add(egui::TextEdit::singleline(&mut o.extra).desired_width(240.0).hint_text("/COPY:DAT")).on_hover_text(help::EXTRA);
                         });
                         egui::CollapsingHeader::new("Show command").id_salt("cmd").show(ui, |ui| {
                             let cmd = format!("robocopy {}", engine::robo_args(job, Purpose::Display).join(" "));
-                            ui.add(egui::Label::new(RichText::new(&cmd).monospace()).wrap());
-                            if ui.small_button("Copy").clicked() {
+                            ui.add(egui::Label::new(RichText::new(&cmd)).wrap());
+                            if editor_button(ui, theme::button("Copy").small()).clicked() {
                                 ui.ctx().copy_text(cmd);
                             }
                         });
@@ -1194,7 +1211,7 @@ impl App {
         if self.edit == Some(Field::When) {
             editor_frame(ui, |ui| {
                 let was = job.schedule.enabled;
-                ui.checkbox(&mut job.schedule.enabled, "Back up automatically").on_hover_text(task_hint);
+                theme::checks(ui, |ui| ui.checkbox(&mut job.schedule.enabled, "Back up automatically")).on_hover_text(task_hint);
                 if job.schedule.enabled && !was {
                     job.schedule.enabled_at = now().format("%Y-%m-%d %H:%M:%S").to_string();
                 }
@@ -1220,7 +1237,7 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         ui.label("at");
-                        ui.add(egui::TextEdit::singleline(&mut job.schedule.time).font(egui::TextStyle::Monospace).desired_width(70.0).hint_text("04:00"));
+                        ui.add(egui::TextEdit::singleline(&mut job.schedule.time).desired_width(70.0).hint_text("04:00"));
                         if sched::parse_time(&job.schedule.time).is_none() {
                             warning(ui, "Use 24-hour time, like 04:00");
                         }
@@ -1294,10 +1311,10 @@ impl App {
             editor_frame(ui, |ui| {
                 egui::Grid::new("ex").num_columns(2).show(ui, |ui| {
                     ui.label("Files").on_hover_text(help::EXCLUDE_FILES);
-                    ui.add(egui::TextEdit::singleline(&mut job.exclude_files).font(egui::TextStyle::Monospace).desired_width(320.0).hint_text("*.tmp; Thumbs.db")).on_hover_text(help::EXCLUDE_FILES);
+                    ui.add(egui::TextEdit::singleline(&mut job.exclude_files).desired_width(320.0).hint_text("e.g. *.tmp; Thumbs.db")).on_hover_text(help::EXCLUDE_FILES);
                     ui.end_row();
                     ui.label("Folders").on_hover_text(help::EXCLUDE_DIRS);
-                    ui.add(egui::TextEdit::singleline(&mut job.exclude_dirs).font(egui::TextStyle::Monospace).desired_width(320.0).hint_text("CacheClip; .gallery")).on_hover_text(help::EXCLUDE_DIRS);
+                    ui.add(egui::TextEdit::singleline(&mut job.exclude_dirs).desired_width(320.0).hint_text("e.g. CacheClip; .gallery")).on_hover_text(help::EXCLUDE_DIRS);
                     ui.end_row();
                 });
             });
@@ -1319,7 +1336,7 @@ impl App {
         }
         if job.method != Method::Zip {
             theme::section(ui, "Backup", |ui| {
-                if ui.link(mono("Open folder")).clicked() {
+                if ui.link("Open folder").clicked() {
                     open_in_explorer(job.dest.trim());
                 }
             });
@@ -1330,7 +1347,7 @@ impl App {
         }
         let list = self.backups.as_ref().unwrap().1.clone();
         theme::section(ui, &format!("Backups · {}", list.len()), |ui| {
-            if ui.link(mono("Open folder")).clicked() {
+            if ui.link("Open folder").clicked() {
                 open_in_explorer(job.dest.trim());
             }
         });
@@ -1345,15 +1362,16 @@ impl App {
         theme::well(ui, |ui| {
             for b in list.iter().take(30) {
                 theme::list_row(ui, |ui| {
-                    theme::cell(ui, 150.0, mono(list_label(b.time, now))).on_hover_text(b.path.display().to_string());
-                    theme::cell(ui, 80.0, mono(format!("{:>8}", human_bytes(b.size))).color(p.muted));
+                    theme::cell(ui, 150.0, RichText::new(list_label(b.time, now))).on_hover_text(b.path.display().to_string());
+                    theme::cell_right(ui, 80.0, RichText::new(human_bytes(b.size)).color(p.muted));
                     if b.weekly {
-                        ui.label(mono_small("weekly").color(p.muted)).on_hover_text("Kept as one of the weekly copies");
+                        ui.add_space(8.0);
+                        ui.label(small("weekly").color(p.muted)).on_hover_text("Kept as one of the weekly copies");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(!busy, |ui| {
                             if ui
-                                .link(mono("Restore…"))
+                                .link("Restore…")
                                 .on_hover_text("Unzips this backup into a folder you choose. Nothing existing is overwritten.")
                                 .on_disabled_hover_text("Another backup or restore is running.")
                                 .clicked()
@@ -1378,7 +1396,7 @@ impl App {
         let v = store::load_image_versions(&job.id);
         let d = store::drive_of(&job.dest).unwrap_or_default();
         theme::section(ui, &format!("Image versions on {d} · {}", v.versions.len()), |ui| {
-            if ui.link(mono("Open drive")).clicked() {
+            if ui.link("Open drive").clicked() {
                 open_in_explorer(&format!("{d}\\"));
             }
         });
@@ -1387,7 +1405,7 @@ impl App {
             let frac = if total > 0 { used as f32 / total as f32 } else { 0.0 };
             let tip = format!("Older versions may use up to {}% of the drive. When that's full, the oldest are deleted first.", job.image_space_pct);
             theme::bar(ui, frac, palette(ui).muted).on_hover_text(&tip);
-            ui.label(mono_small(format!("{} used · {} free of {}", human_bytes(used), human_bytes(free), human_bytes(total))).weak()).on_hover_text(tip);
+            ui.label(small(format!("{} used · {} free of {}", human_bytes(used), human_bytes(free), human_bytes(total))).weak()).on_hover_text(tip);
         }
         if v.versions.is_empty() {
             ui.label(RichText::new("No image versions recorded yet. The list is read after each backup.").weak());
@@ -1398,8 +1416,8 @@ impl App {
             for (n, s) in v.versions.iter().take(30).enumerate() {
                 let t = NaiveDateTime::parse_from_str(&format!("{s}:00"), "%Y-%m-%d %H:%M:%S").ok();
                 theme::list_row(ui, |ui| {
-                    theme::cell(ui, 150.0, mono(t.map(|t| list_label(t, now)).unwrap_or_else(|| s.clone())));
-                    ui.label(mono_small(if n == 0 { "newest" } else if n + 1 == v.versions.len() { "oldest, deleted first" } else { "" }).weak());
+                    theme::cell(ui, 150.0, RichText::new(t.map(|t| list_label(t, now)).unwrap_or_else(|| s.clone())));
+                    ui.label(small(if n == 0 { "newest" } else if n + 1 == v.versions.len() { "oldest, deleted first" } else { "" }).weak());
                 });
             }
         });
@@ -1422,10 +1440,10 @@ impl App {
                     let t = r.finished_time().map(|t| list_label(t, now)).unwrap_or_else(|| r.finished.clone());
                     let tone = if !r.ok { Tone::Error } else if r.warnings > 0 { Tone::Warn } else { Tone::Ok };
                     theme::list_row(ui, |ui| {
-                        theme::cell(ui, 150.0, mono(t));
-                        theme::cell(ui, 80.0, mono(if r.scheduled { "Scheduled" } else { "Manual" }).color(p.muted));
-                        theme::cell(ui, 72.0, mono(if !r.ok { "Failed" } else if r.warnings > 0 { "Problems" } else { "OK" }).color(tone_text(tone, p)));
-                        ui.add(egui::Label::new(mono(&r.message).color(p.muted)).truncate()).on_hover_text(&r.message);
+                        theme::cell(ui, 150.0, RichText::new(t));
+                        theme::cell(ui, 80.0, RichText::new(if r.scheduled { "Scheduled" } else { "Manual" }).color(p.muted));
+                        theme::cell(ui, 72.0, RichText::new(if !r.ok { "Failed" } else if r.warnings > 0 { "Problems" } else { "OK" }).color(tone_text(tone, p)));
+                        ui.add(egui::Label::new(RichText::new(&r.message).color(p.muted)).truncate()).on_hover_text(&r.message);
                     });
                 }
             });
@@ -1443,17 +1461,17 @@ impl App {
                 store::log_tail(&id, 80)
             };
             ui.horizontal(|ui| {
-                if ui.button(mono("Copy log")).clicked() {
+                if ui.add(theme::button("Copy log")).clicked() {
                     ui.ctx().copy_text(lines.join("\r\n"));
                 }
-                if ui.button(mono("Open log file")).clicked() {
+                if ui.add(theme::button("Open log file")).clicked() {
                     open_in_explorer(&store::log_path(&id).display().to_string());
                 }
             });
             let info = self.tasks.get(&id).cloned().unwrap_or_default();
             if info.exists {
                 let text = format!("Windows task: next run {} · last run {} (result {}) · {}", info.next_run, info.last_run, info.last_result, info.logon_mode);
-                ui.add(egui::Label::new(mono_small(text).weak()).wrap()).on_hover_text(&self.cfg.jobs[i].task_name);
+                ui.add(egui::Label::new(small(text).weak()).wrap()).on_hover_text(&self.cfg.jobs[i].task_name);
             }
             theme::well(ui, |ui| egui::ScrollArea::vertical().max_height(220.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                 if lines.is_empty() {
@@ -1461,7 +1479,7 @@ impl App {
                 }
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for l in &lines {
-                    let t = mono_small(l);
+                    let t = theme::data(l);
                     if l.contains("ERROR") || l.contains("FAILED") {
                         ui.label(t.color(ui.visuals().error_fg_color));
                     } else if l.contains("WARN") {
@@ -1493,6 +1511,7 @@ impl eframe::App for App {
             self.title = title;
         }
 
+        theme::title_bar(ui);
         let p = palette(ui);
         let bar = |x: i8| egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(x, 0));
         egui::Panel::top("header").exact_size(40.0).resizable(false).frame(bar(16)).show(ui, |ui| self.header(ui, pct));

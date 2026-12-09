@@ -1,5 +1,6 @@
 //! The look shared by the Nils apps: colors, fonts and a few small widgets.
 //! Follows Windows between the dark and the light theme.
+#![allow(dead_code)] // the same file is used by several apps
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle, Theme, Ui};
 use std::sync::Arc;
@@ -9,6 +10,8 @@ pub struct Palette {
     pub bg: Color32,
     pub well: Color32,
     pub control: Color32,
+    /// Outline of a button. The same as `control` where the fill is enough.
+    pub control_line: Color32,
     pub control_hover: Color32,
     pub track: Color32,
     pub line: Color32,
@@ -34,21 +37,22 @@ const fn c(hex: u32) -> Color32 {
 }
 
 pub const DARK: Palette = Palette {
-    bg: c(0x16181D),
-    well: c(0x0B0C0E),
-    control: c(0x1F2228),
-    control_hover: c(0x2C3037),
-    track: c(0x3A3D44),
-    line: c(0x2A2D33),
-    line_strong: c(0x6B6F78),
-    text: c(0xECEAE5),
-    muted: c(0x9A9BA0),
+    bg: c(0x1A1A1C),
+    well: c(0x111113),
+    control: c(0x2C2C30),
+    control_line: c(0x2C2C30),
+    control_hover: c(0x38383D),
+    track: c(0x3E3E43),
+    line: c(0x2C2C30),
+    line_strong: c(0x6A6A70),
+    text: c(0xEDEDEA),
+    muted: c(0xA3A3A8),
     accent: c(0xF2A541),
-    on_accent: c(0x16181D),
+    on_accent: c(0x1A1A1C),
     accent_text: c(0xF2A541),
-    accent_soft: c(0x3A2C1A),
+    accent_soft: c(0x3A2E1C),
     ok: c(0x8FD6A5),
-    ok_bg: c(0x1D3527),
+    ok_bg: c(0x1B2E22),
     warn: c(0xF0C46A),
     warn_bg: c(0x3B3118),
     error: c(0xF19A96),
@@ -56,17 +60,18 @@ pub const DARK: Palette = Palette {
 };
 
 pub const LIGHT: Palette = Palette {
-    bg: c(0xF4F3F0),
+    bg: c(0xF5F5F4),
     well: c(0xFFFFFF),
     control: c(0xFFFFFF),
-    control_hover: c(0xECEAE5),
-    track: c(0xD3D1CC),
-    line: c(0xDAD8D3),
-    line_strong: c(0x85888F),
-    text: c(0x1B1D22),
-    muted: c(0x5C5E66),
+    control_line: c(0xD9D9D6),
+    control_hover: c(0xECECEA),
+    track: c(0xD4D4D1),
+    line: c(0xDEDEDB),
+    line_strong: c(0x85858A),
+    text: c(0x1B1B1D),
+    muted: c(0x5E5E63),
     accent: c(0xF2A541),
-    on_accent: c(0x16181D),
+    on_accent: c(0x1A1A1C),
     accent_text: c(0x8A5200),
     accent_soft: c(0xFBEBD0),
     ok: c(0x1E6B3A),
@@ -89,12 +94,19 @@ fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
+fn medium() -> FontFamily {
+    FontFamily::Name("medium".into())
+}
+
 /// Fonts and both themes. Call once, before the first frame.
 pub fn apply(ctx: &egui::Context) {
     let mut f = egui::FontDefinitions::default();
     let mut add = |name: &str, data: egui::FontData| f.font_data.insert(name.into(), Arc::new(data));
-    add("jost", egui::FontData::from_static(include_bytes!("../assets/fonts/Jost-400.ttf")));
-    add("jost600", egui::FontData::from_static(include_bytes!("../assets/fonts/Jost-600.ttf")));
+    // Inter with fixed-width digits (design-system/tools/tabular_digits.py), so numbers that tick stay put.
+    add("inter", egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-400.ttf")));
+    add("inter500", egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-500.ttf")));
+    add("inter600", egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-600.ttf")));
+    // Only for the lines of the log.
     add("mono", egui::FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")));
     // For letters the bundled fonts don't have, in file and folder names.
     let segoe = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf").ok();
@@ -103,7 +115,7 @@ pub fn apply(ctx: &egui::Context) {
         add("segoe", egui::FontData::from_owned(b));
     }
     let builtin = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    for (family, first) in [(FontFamily::Proportional, "jost"), (semibold(), "jost600"), (FontFamily::Monospace, "mono")] {
+    for (family, first) in [(FontFamily::Proportional, "inter"), (medium(), "inter500"), (semibold(), "inter600"), (FontFamily::Monospace, "mono")] {
         let mut list = vec![first.to_string()];
         if has_segoe {
             list.push("segoe".into());
@@ -120,16 +132,17 @@ pub fn apply(ctx: &egui::Context) {
 
 fn style(s: &mut egui::Style, p: &Palette) {
     s.text_styles = [
-        (TextStyle::Heading, FontId::new(18.0, semibold())),
-        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(17.0, semibold())),
+        (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
         (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.0, FontFamily::Monospace)),
-        (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+        (TextStyle::Button, FontId::new(13.0, medium())),
+        (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)), // the log; one smaller, so it looks the size of the Inter around it
     ]
     .into();
+    s.drag_value_text_style = TextStyle::Body; // a number you can change is a value, not a button
     s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    s.spacing.button_padding = egui::vec2(12.0, 5.0);
-    s.spacing.interact_size.y = 28.0;
+    s.spacing.button_padding = egui::vec2(12.0, 6.0);
+    s.spacing.interact_size.y = 30.0;
     s.spacing.icon_width = 16.0;
     s.spacing.icon_width_inner = 8.0;
     s.spacing.icon_spacing = 8.0;
@@ -140,8 +153,8 @@ fn style(s: &mut egui::Style, p: &Palette) {
     v.window_stroke = Stroke::new(1.0, p.line);
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(8);
     v.extreme_bg_color = p.well;
     v.faint_bg_color = p.control;
     v.code_bg_color = p.well;
@@ -156,7 +169,7 @@ fn style(s: &mut egui::Style, p: &Palette) {
     let w = &mut v.widgets;
     for (state, fill, border, text) in [
         (&mut w.noninteractive, p.bg, p.line, p.text),
-        (&mut w.inactive, p.control, p.line, p.text),
+        (&mut w.inactive, p.control, p.control_line, p.text),
         (&mut w.hovered, p.control_hover, p.line_strong, p.text),
         (&mut w.active, p.track, p.line_strong, p.text),
         (&mut w.open, p.control_hover, p.line_strong, p.text),
@@ -165,7 +178,7 @@ fn style(s: &mut egui::Style, p: &Palette) {
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0, border);
         state.fg_stroke = Stroke::new(1.0, text);
-        state.corner_radius = CornerRadius::same(3);
+        state.corner_radius = CornerRadius::same(6);
         state.expansion = 0.0;
     }
 }
@@ -176,12 +189,13 @@ pub fn field_borders(ui: &mut Ui) {
     ui.visuals_mut().widgets.inactive.bg_stroke.color = line;
 }
 
-pub fn mono(text: impl Into<String>) -> RichText {
-    RichText::new(text).monospace()
-}
-
-pub fn mono_small(text: impl Into<String>) -> RichText {
-    RichText::new(text).monospace().size(12.0)
+/// Buttons on a card with the `control` fill: one step lighter than the card,
+/// or the dark theme would show their label only.
+pub fn on_card(ui: &mut Ui) {
+    let p = palette(ui);
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.weak_bg_fill = p.control_hover;
+    w.hovered.weak_bg_fill = p.track;
 }
 
 /// Headline of a status card, name of a sidebar item.
@@ -189,14 +203,40 @@ pub fn strong(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, semibold()))
 }
 
-/// Section label and status token: small spaced capitals.
-pub fn caps(text: &str, color: Color32) -> RichText {
-    RichText::new(text.to_uppercase()).monospace().size(11.0).extra_letter_spacing(0.9).color(color)
+/// Section label and status token.
+pub fn label(text: &str, color: Color32) -> RichText {
+    RichText::new(text).font(FontId::new(12.0, medium())).color(color)
+}
+
+/// A line of the log, as the program wrote it. The only text in the mono face.
+pub fn data(text: impl Into<String>) -> RichText {
+    RichText::new(text).monospace()
+}
+
+/// Label of a button: Inter 500. egui 0.37 does not use the Button text style for it.
+fn button_text(text: &str) -> RichText {
+    RichText::new(text).font(FontId::new(13.0, medium()))
+}
+
+pub fn button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(button_text(text))
 }
 
 pub fn primary(ui: &Ui, text: &str) -> egui::Button<'static> {
     let p = palette(ui);
-    egui::Button::new(mono(text).color(p.on_accent)).fill(p.accent).stroke(Stroke::new(1.0, p.accent))
+    egui::Button::new(button_text(text).color(p.on_accent)).fill(p.accent).stroke(Stroke::new(1.0, p.accent_text))
+}
+
+/// Checkboxes drawn inside get the small corner.
+pub fn checks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            state.corner_radius = CornerRadius::same(4);
+        }
+        add(ui)
+    })
+    .inner
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {
@@ -204,19 +244,14 @@ pub fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
-/// SECTION -------------------------- [right]
+/// Section                            [right]
 pub fn section<R>(ui: &mut Ui, text: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().interact_size.y = 18.0;
         let p = palette(ui);
-        ui.label(caps(text, p.muted));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = right(ui);
-            hairline(ui);
-            r
-        })
-        .inner
+        ui.label(label(text, p.muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right).inner
     })
     .inner
 }
@@ -244,8 +279,7 @@ pub fn fold(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, text: &str,
                     vec![egui::pos2(r.left() + 1.5, r.top()), egui::pos2(r.right() - 1.0, r.center().y), egui::pos2(r.left() + 1.5, r.bottom())]
                 };
                 ui.painter().add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
-                ui.label(caps(text, color));
-                hairline(ui);
+                ui.label(label(text, color));
             });
         })
         .response;
@@ -255,19 +289,13 @@ pub fn fold(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, text: &str,
     state.show_body_unindented(ui, add);
 }
 
-fn hairline(ui: &mut Ui) {
-    let w = ui.available_width().max(0.0);
-    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, palette(ui).line));
-}
-
 /// Sunken box that holds a list or a log.
 pub fn well<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = palette(ui);
     egui::Frame::new()
         .fill(p.well)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(3.0)
+        .corner_radius(6.0)
         .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -276,11 +304,13 @@ pub fn well<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// One row of a list, 26 high.
+/// One row of a list.
+pub const ROW: f32 = 28.0;
+
 pub fn list_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_min_height(26.0);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_height(ROW);
         add(ui)
     });
 }
@@ -294,23 +324,81 @@ pub fn cell(ui: &mut Ui, width: f32, text: RichText) -> egui::Response {
     .inner
 }
 
-/// A 4px bar. The text that goes with it is up to the caller.
+/// A cell for a number or a size: set against the right edge, so the digits line up.
+pub fn cell_right(ui: &mut Ui, width: f32, text: RichText) -> egui::Response {
+    ui.allocate_ui_with_layout(egui::vec2(width, 18.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.set_min_width(width);
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
+/// A 6px bar. The text that goes with it is up to the caller.
 pub fn bar(ui: &mut Ui, frac: f32, fill: Color32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 2.0, palette(ui).track);
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 3.0, palette(ui).track);
     let mut done = r;
     done.set_width(r.width() * frac.clamp(0.0, 1.0));
-    ui.painter().rect_filled(done, 2.0, fill);
+    ui.painter().rect_filled(done, 3.0, fill);
     resp
 }
 
 /// Shorten a path from the start, so its end stays visible.
 pub fn fit_path(ui: &Ui, path: &str, width: f32) -> String {
-    let one = 13.0 * 0.6; // every JetBrains Mono character is 0.6 wide
-    let room = (width / one).floor().max(2.0) as usize;
-    let n = path.chars().count();
-    if n <= room || ui.is_sizing_pass() {
+    if ui.is_sizing_pass() {
         return path.to_string();
     }
-    format!("…{}", path.chars().skip(n - room + 1).collect::<String>())
+    fit_start(ui, path, &TextStyle::Body.resolve(ui.style()), width)
 }
+
+/// Shorten any text from the start until it fits.
+pub fn fit_start(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
+    ui.ctx().fonts_mut(|f| {
+        let mut room = width;
+        let mut fits = 0;
+        for c in text.chars().rev() {
+            room -= f.glyph_width(font, c);
+            if room < 0.0 {
+                break;
+            }
+            fits += 1;
+        }
+        let n = text.chars().count();
+        // The dots take about two letters.
+        if fits == n { text.into() } else { format!("…{}", text.chars().skip(n - fits + 2.min(fits)).collect::<String>()) }
+    })
+}
+
+pub fn strong_font(size: f32) -> FontId {
+    FontId::new(size, semibold())
+}
+
+/// Paint the title bar in the window's own color, so the two read as one
+/// surface. Windows 11; older versions ignore it.
+#[cfg(windows)]
+pub fn title_bar(ui: &Ui) {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+
+    static DONE: AtomicU8 = AtomicU8::new(0);
+    let dark = ui.visuals().dark_mode;
+    if DONE.swap(1 + dark as u8, Relaxed) == 1 + dark as u8 {
+        return;
+    }
+    unsafe extern "system" fn each(window: HWND, color: LPARAM) -> i32 {
+        let color = color as u32;
+        DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR as u32, &color as *const u32 as *const _, 4);
+        1
+    }
+    let bg = palette(ui).bg;
+    let colorref = (bg.b() as isize) << 16 | (bg.g() as isize) << 8 | bg.r() as isize;
+    unsafe {
+        EnumThreadWindows(GetCurrentThreadId(), Some(each), colorref);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn title_bar(_ui: &Ui) {}

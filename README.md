@@ -1,4 +1,4 @@
-# <img src="assets/icon.png" width="40" align="top" alt=""> Robo-Backup v0.5.0
+# <img src="assets/icon.png" width="40" align="top" alt=""> Robo-Backup v0.6.0
 
 A folder backup tool for Windows (Rust + egui). Each backup job is a folder,
 a destination, a method, a schedule and a rule for what to keep. Scheduled
@@ -80,5 +80,5 @@ Every robocopy option has plain-language hover help in the app.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The bundled fonts, Jost and JetBrains Mono, are under
+MIT, see [LICENSE](LICENSE). The bundled fonts, Inter and JetBrains Mono, are under
 the SIL Open Font License (texts in `assets/fonts`).
