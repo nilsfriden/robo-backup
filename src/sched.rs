@@ -13,6 +13,38 @@ pub fn parse_time(t: &str) -> Option<String> {
     (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
 }
 
+/// Can `t` still become a 24-hour time by typing on? Digits with or without
+/// the colon: "", "2", "23:5" and "0400" are fine; "25:", "12:7" and "we" are not.
+pub fn is_partial_time(t: &str) -> bool {
+    let digits = |s: &str| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    let hour = |h: &str| digits(h) && h.parse::<u32>().map_or(h.is_empty(), |h| h < 24);
+    let minute = |m: &str| digits(m) && m.bytes().next().is_none_or(|b| b < b'6');
+    match t.split_once(':') {
+        Some((h, m)) => !h.is_empty() && hour(h) && minute(m),
+        None if t.len() <= 2 => hour(t),
+        None => {
+            t.len() <= 4
+                && t.bytes().all(|b| b.is_ascii_digit())
+                && (finish_time(t).is_some() || (hour(&t[..2]) && minute(&t[2..])))
+        }
+    }
+}
+
+/// The time meant by what has been typed so far: "4", "4:", "400" and "04:00"
+/// are all 04:00. None if it isn't a time yet.
+pub fn finish_time(t: &str) -> Option<String> {
+    if !t.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+        return None;
+    }
+    match t.split_once(':') {
+        Some((h, "")) => parse_time(&format!("{h}:00")),
+        Some(_) => parse_time(t),
+        None if t.len() <= 2 => parse_time(&format!("{t}:00")),
+        None if t.len() <= 4 => parse_time(&format!("{}:{}", &t[..t.len() - 2], &t[t.len() - 2..])),
+        None => None,
+    }
+}
+
 fn sched_time(s: &Schedule) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(&parse_time(&s.time)?, "%H:%M").ok()
 }
@@ -330,6 +362,22 @@ mod tests {
     fn times() {
         assert_eq!(parse_time("4:00").as_deref(), Some("04:00"));
         assert_eq!(parse_time("24:00"), None);
+    }
+
+    #[test]
+    fn typed_times() {
+        for ok in ["", "2", "23", "23:", "23:5", "23:59", "4:30", "400", "193", "1930", "0000"] {
+            assert!(is_partial_time(ok), "{ok}");
+        }
+        for bad in ["w", "wefr", "24", "25:", ":", ":30", "12:6", "12:345", "123:", "12:3:", "2460", "1261", "12345", "-1", "+4", " 4", "\u{e5}\u{e4}"] {
+            assert!(!is_partial_time(bad), "{bad}");
+        }
+        for (typed, time) in [("4", "04:00"), ("4:", "04:00"), ("400", "04:00"), ("1930", "19:30"), ("23:59", "23:59")] {
+            assert_eq!(finish_time(typed).as_deref(), Some(time));
+        }
+        for unfinished in ["", "193", "wefr", ":"] {
+            assert_eq!(finish_time(unfinished), None);
+        }
     }
 
     #[test]

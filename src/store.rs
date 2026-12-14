@@ -336,7 +336,17 @@ pub fn load_config() -> Config {
     std::fs::read_to_string(app_dir().join("jobs.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
+        .map(repair_times)
         .unwrap_or_default()
+}
+
+/// Up to v0.6.0 any text could be saved as the time, and Windows was then
+/// given 04:00. Show the time those tasks really run at.
+fn repair_times(mut c: Config) -> Config {
+    for j in &mut c.jobs {
+        j.schedule.time = crate::sched::parse_time(&j.schedule.time).unwrap_or_else(|| "04:00".into());
+    }
+    c
 }
 
 pub fn save_config(c: &Config) -> std::io::Result<()> {
@@ -542,6 +552,14 @@ mod tests {
     fn names() {
         assert_eq!(sanitize("Resolve library!"), "Resolve_library");
         assert_eq!(sanitize("  "), "Backup");
+    }
+
+    #[test]
+    fn repairs_saved_times() {
+        let c: Config = serde_json::from_str(r#"{"jobs":[{"schedule":{"time":"wefr"}},{"schedule":{"time":"5:30"}}]}"#).unwrap();
+        let c = repair_times(c);
+        assert_eq!(c.jobs[0].schedule.time, "04:00");
+        assert_eq!(c.jobs[1].schedule.time, "05:30");
     }
 
     #[test]

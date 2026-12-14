@@ -1,4 +1,4 @@
-// Robo-Backup v0.6.0 - folder backup tool with scheduled background runs.
+// Robo-Backup v0.6.1 - folder backup tool with scheduled background runs.
 //
 //   robo-backup.exe              opens the window
 //   robo-backup.exe --run <id>   runs one backup job without a window
@@ -588,6 +588,57 @@ impl App {
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
+
+/// Text being typed into a time field. Refuses anything that can't become a time.
+struct TimeText(String);
+
+impl egui::TextBuffer for TimeText {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let text = text.trim().replace('.', ":");
+        let mut t = self.0.clone();
+        t.insert_str(at.0.min(t.len()), &text); // only ASCII ever gets in, so characters are bytes
+        if !sched::is_partial_time(&t) {
+            return 0;
+        }
+        self.0 = t;
+        text.len()
+    }
+
+    fn delete_char_range(&mut self, range: std::ops::Range<egui::text::CharIndex>) {
+        self.0.delete_char_range(range);
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<Self>()
+    }
+}
+
+/// A 24-hour time field. `time` is only ever set to a complete time; leaving
+/// the field tidies what was typed ("4" becomes 04:00) or brings back the last one.
+fn time_edit(ui: &mut egui::Ui, salt: &str, time: &mut String) -> egui::Response {
+    let id = egui::Id::unique(("time", salt));
+    let mut text = TimeText(ui.data(|d| d.get_temp(id)).unwrap_or_else(|| time.clone()));
+    let r = ui.add(egui::TextEdit::singleline(&mut text).id(id.with("edit")).desired_width(70.0).hint_text("04:00"));
+    if r.changed() {
+        if let Some(t) = sched::finish_time(&text.0) {
+            *time = t;
+        }
+    }
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.0));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    r
+}
 
 fn pick_folder(current: &str, title: &str) -> Option<String> {
     let mut d = rfd::FileDialog::new().set_title(title);
@@ -1237,10 +1288,7 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         ui.label("at");
-                        ui.add(egui::TextEdit::singleline(&mut job.schedule.time).desired_width(70.0).hint_text("04:00"));
-                        if sched::parse_time(&job.schedule.time).is_none() {
-                            warning(ui, "Use 24-hour time, like 04:00");
-                        }
+                        time_edit(ui, &job.id, &mut job.schedule.time).on_hover_text("24-hour time, like 04:00");
                     });
                 });
                 hint(ui, "Saved to Windows Task Scheduler when you press Done.");
@@ -1601,4 +1649,56 @@ fn main() {
             Ok(Box::new(App::new()))
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the time field in a window that is never shown.
+    fn frame(ctx: &egui::Context, time: &mut String, events: Vec<egui::Event>, focus: Option<bool>) {
+        let input = egui::RawInput { events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let r = time_edit(ui, "job", time);
+            match focus {
+                Some(true) => r.request_focus(),
+                Some(false) => r.surrender_focus(),
+                None => {}
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    /// Select everything, type `keys` one at a time, then leave the field.
+    fn typed(start: &str, keys: &str) -> String {
+        let ctx = egui::Context::default();
+        let mut time = start.to_string();
+        frame(&ctx, &mut time, vec![], Some(true));
+        frame(&ctx, &mut time, vec![], None);
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(&ctx, &mut time, vec![select_all], None);
+        for c in keys.chars() {
+            frame(&ctx, &mut time, vec![egui::Event::Text(c.to_string())], None);
+            assert!(sched::parse_time(&time).is_some());
+        }
+        frame(&ctx, &mut time, vec![], Some(false));
+        frame(&ctx, &mut time, vec![], None);
+        time
+    }
+
+    #[test]
+    fn time_field_takes_only_times() {
+        assert_eq!(typed("04:00", "wefr"), "04:00");
+        assert_eq!(typed("04:00", "23:15"), "23:15");
+        assert_eq!(typed("04:00", "1930"), "19:30");
+        assert_eq!(typed("04:00", "7.45"), "07:45");
+        assert_eq!(typed("04:00", "6"), "06:00");
+        assert_eq!(typed("04:00", "2x9:75"), "02:05"); // x, 9 and 7 are refused
+    }
 }
