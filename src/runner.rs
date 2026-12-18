@@ -77,9 +77,13 @@ pub fn decode_console(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// What `run_process` returns when the program couldn't be started at all.
+/// (wbadmin reports its own errors as negative exit codes, so -1 can't mean this.)
+pub const NOT_STARTED: i32 = i32::MIN;
+
 /// Run a program to completion, calling `on_line` for every output line
-/// (stdout and stderr). Returns the exit code, or -1 if stopped or it
-/// couldn't start.
+/// (stdout and stderr). Returns the exit code, -1 if stopped, or
+/// `NOT_STARTED`.
 pub fn run_process(ctl: &Control, program: &str, args: &[String], on_line: &mut dyn FnMut(&str)) -> i32 {
     let mut cmd = hidden_command(program);
     add_raw_args(&mut cmd, args);
@@ -89,7 +93,7 @@ pub fn run_process(ctl: &Control, program: &str, args: &[String], on_line: &mut 
         Ok(c) => c,
         Err(e) => {
             on_line(&format!("ERROR: couldn't start {program}: {e}"));
-            return -1;
+            return NOT_STARTED;
         }
     };
     let mut stdout = child.stdout.take().unwrap();

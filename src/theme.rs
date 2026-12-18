@@ -343,6 +343,27 @@ pub fn bar(ui: &mut Ui, frac: f32, fill: Color32) -> egui::Response {
     resp
 }
 
+/// A 6px bar in parts, left to right, each part a share of the whole (a drive:
+/// what's on it, by kind). Rounded only at the outer ends.
+pub fn bar_parts(ui: &mut Ui, parts: &[(f32, Color32)]) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 3.0, palette(ui).track);
+    let shown: Vec<(f32, Color32)> = parts.iter().map(|&(f, c)| (r.width() * f.clamp(0.0, 1.0), c)).filter(|(w, _)| *w >= 0.5).collect();
+    let mut x = r.left();
+    for (n, &(w, fill)) in shown.iter().enumerate() {
+        let w = w.min(r.right() - x);
+        if w <= 0.0 {
+            break;
+        }
+        let left = if n == 0 { 3 } else { 0 };
+        let right = if n + 1 == shown.len() || x + w >= r.right() - 0.5 { 3 } else { 0 };
+        let seg = egui::Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(w, r.height()));
+        ui.painter().rect_filled(seg, CornerRadius { nw: left, sw: left, ne: right, se: right }, fill);
+        x += w;
+    }
+    resp
+}
+
 /// Shorten a path from the start, so its end stays visible.
 pub fn fit_path(ui: &Ui, path: &str, width: f32) -> String {
     if ui.is_sizing_pass() {

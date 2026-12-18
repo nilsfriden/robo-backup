@@ -1,4 +1,4 @@
-// Robo-Backup v0.6.1 - folder backup tool with scheduled background runs.
+// Robo-Backup v0.7.0 - folder backup tool with scheduled background runs.
 //
 //   robo-backup.exe              opens the window
 //   robo-backup.exe --run <id>   runs one backup job without a window
@@ -328,6 +328,13 @@ impl App {
         self.bg.clear();
         let own = self.run.as_ref().map(|r| r.job_id.clone());
         for j in &self.cfg.jobs {
+            // A run that died (PC restarted, Robo-Backup closed) shows as
+            // failed right away, and doesn't block Back up now.
+            if own.as_deref() != Some(j.id.as_str()) {
+                if let Some(d) = store::clear_dead_lock(&j.id) {
+                    engine::record_interrupted(&j.id, d);
+                }
+            }
             self.states.insert(j.id.clone(), store::load_state(&j.id));
             if own.as_deref() != Some(j.id.as_str()) {
                 if let Some(p) = store::background_progress(&j.id) {
@@ -473,6 +480,11 @@ impl App {
             return;
         }
         let id = job.id.clone();
+        if store::is_running(&id) {
+            self.notice = Some((Tone::Ok, "This backup is already running in the background. Progress shows here.".into()));
+            self.bg.entry(id).or_insert_with(|| "Backing up…".into());
+            return;
+        }
         let has_task = self.tasks.get(&id).is_some_and(|t| t.exists);
         if !has_task {
             self.notice = Some((
@@ -1318,9 +1330,11 @@ impl App {
         }
         if job.method == Method::Image {
             let d = store::drive_of(&job.dest).unwrap_or_else(|| "the backup drive".into());
-            let keep_text = format!("As many versions as fit in {}% of {d}", job.image_space_pct);
-            let keep_help = "Every image after the first only stores what changed. Older versions are kept until they fill this share of the backup drive; then Windows deletes the oldest first, so you always have the most recent ones.\nThe newest version is always a complete image.";
-            if row(ui, "Keep", &keep_text, Some(keep_help), editing == Some(Field::Keep)) {
+            let keep_text = format!("Older versions in up to {}% of {d}", job.image_space_pct);
+            let keep_help = format!(
+                "The newest image always gets the room it needs first. Older versions use what's left of {d}, up to this share. When they don't fit, the oldest are deleted first.\nEvery version after the first only stores what changed, so many fit."
+            );
+            if row(ui, "Keep", &keep_text, Some(&keep_help), editing == Some(Field::Keep)) {
                 commit |= toggle(&mut self.edit, Field::Keep);
             }
             if self.edit == Some(Field::Keep) {
@@ -1331,8 +1345,8 @@ impl App {
                         ui.label(format!("of {d}"));
                     })
                     .response
-                    .on_hover_text(keep_help);
-                    hint(ui, "Applied at the start of each backup.");
+                    .on_hover_text(&keep_help);
+                    hint(ui, "The newest image always gets room first. If older versions don't fit beside it, the oldest are deleted.");
                 });
             }
         }
@@ -1449,11 +1463,37 @@ impl App {
             }
         });
         if let Some((free, total)) = image::disk_space(&d) {
-            let used = total.saturating_sub(free);
-            let frac = if total > 0 { used as f32 / total as f32 } else { 0.0 };
-            let tip = format!("Older versions may use up to {}% of the drive. When that's full, the oldest are deleted first.", job.image_space_pct);
-            theme::bar(ui, frac, palette(ui).muted).on_hover_text(&tip);
-            ui.label(small(format!("{} used · {} free of {}", human_bytes(used), human_bytes(free), human_bytes(total))).weak()).on_hover_text(tip);
+            let p = palette(ui);
+            let share = total / 100 * job.image_space_pct as u64;
+            let mut tip = format!(
+                "The newest image always gets room first. Older versions use what's left of {d}, up to {}% ({}). When they don't fit, the oldest are deleted first.",
+                job.image_space_pct,
+                human_bytes(share)
+            );
+            if v.older_max > 0 && v.older_max + (1 << 30) < share {
+                tip.push_str(&format!("\nAt the last backup the newest image needed more room, so older versions had {}.", human_bytes(v.older_max)));
+            }
+            let frac = |b: u64| if total > 0 { b as f32 / total as f32 } else { 0.0 };
+            if v.image_bytes > 0 {
+                // Newest image, then older versions, then free space.
+                theme::bar_parts(ui, &[(frac(v.image_bytes), p.accent), (frac(v.older_bytes), p.muted)]).on_hover_text(&tip);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    theme::dot(ui, p.accent);
+                    ui.label(small(format!("Newest image {}", human_bytes(v.image_bytes))).weak());
+                    ui.add_space(6.0);
+                    theme::dot(ui, p.muted);
+                    ui.label(small(format!("Older versions {}", human_bytes(v.older_bytes))).weak());
+                    ui.add_space(6.0);
+                    ui.label(small(format!("{} free of {}", human_bytes(free), human_bytes(total))).weak());
+                })
+                .response
+                .on_hover_text(&tip);
+            } else {
+                let used = total.saturating_sub(free);
+                theme::bar(ui, frac(used), p.muted).on_hover_text(&tip);
+                ui.label(small(format!("{} used · {} free of {}", human_bytes(used), human_bytes(free), human_bytes(total))).weak()).on_hover_text(&tip);
+            }
         }
         if v.versions.is_empty() {
             ui.label(RichText::new("No image versions recorded yet. The list is read after each backup.").weak());
@@ -1598,7 +1638,10 @@ fn run_headless(id: &str) -> i32 {
     match engine::execute(job, true, &ctl, &mut |_| {}) {
         Some(r) if r.ok => 0,
         Some(_) => 1,
-        None => 3, // already running
+        None => {
+            store::append_log(id, &[format!("{} scheduled run skipped: another run of this job is still going", now().format("%Y-%m-%d %H:%M:%S"))]);
+            3
+        }
     }
 }
 

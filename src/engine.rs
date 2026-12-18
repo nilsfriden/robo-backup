@@ -352,7 +352,7 @@ fn run_robocopy(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome 
 // ---------------------------------------------------------------------------
 
 fn run_image(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome {
-    use crate::image;
+    use crate::image::{self, OlderMax, SpacePlan};
     if !image::is_elevated() {
         return Outcome::fail("A drive image needs administrator rights. Let the schedule run it, or open Robo-Backup as administrator.");
     }
@@ -360,25 +360,71 @@ fn run_image(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome {
         return Outcome::fail("Choose a drive to back up and a backup drive");
     };
     let mut warnings = 0;
-
-    // Cap the space older versions may use. When it's full, Windows deletes
-    // the oldest versions first: that's what keeps the backups recent.
-    ev(Event::Phase("Setting space for older versions…".into()));
     let pct = job.image_space_pct;
+    let before = store::load_image_versions(&job.id);
+
+    // The new image gets the room it needs first. Older versions get what's
+    // left, up to the share in Keep; beyond that Windows deletes the oldest.
+    ev(Event::Phase(format!("Making room on {dst}…")));
+    let space = image::read_space(&dst, ctl);
+    if ctl.stopped() {
+        return Outcome::fail("Stopped");
+    }
+    let next = image::estimate_image(&image::image_drives(&src));
+    let max = match (&space, next) {
+        (Ok(s), Some(next)) => {
+            ev(Event::Line(format!(
+                "{dst} holds {}: newest image {} · older versions {} · {} free",
+                human_bytes(s.total),
+                human_bytes(s.image),
+                human_bytes(s.older),
+                human_bytes(s.free)
+            )));
+            match image::plan_space(*s, next, pct) {
+                SpacePlan::TooSmall { next_image, room } => {
+                    // Deleting older versions wouldn't help, so keep them.
+                    return Outcome::fail(format!(
+                        "The new image doesn't fit on {dst}. It needs about {}, and {dst} has about {} for it even with every older version deleted. Free up space on {src}, or use a bigger backup drive.",
+                        human_bytes(next_image),
+                        human_bytes(room)
+                    ));
+                }
+                SpacePlan::Fits { next_image, older_max, limited } => {
+                    ev(Event::Line(format!("The new image needs about {}", human_bytes(next_image))));
+                    ev(Event::Line(if limited {
+                        format!("Older versions get {} so the new image fits ({pct}% would be {}); the oldest are deleted if they need more", human_bytes(older_max), human_bytes(s.total / 100 * pct as u64))
+                    } else {
+                        format!("Older versions may use up to {pct}% of {dst} ({})", human_bytes(older_max))
+                    }));
+                    OlderMax::Bytes(older_max)
+                }
+            }
+        }
+        (Err(e), _) => {
+            warnings += 1;
+            ev(Event::Line(format!("WARN: couldn't read how much space older versions use on {dst}: {e}")));
+            ev(Event::Line(format!("WARN: older versions may use {pct}% of {dst}; room for the new image wasn't checked")));
+            OlderMax::Percent(pct)
+        }
+        (Ok(_), None) => {
+            warnings += 1;
+            ev(Event::Line(format!("WARN: couldn't read how much is on {src}; older versions may use {pct}% of {dst}, room for the new image wasn't checked")));
+            OlderMax::Percent(pct)
+        }
+    };
+
     let mut out = Vec::new();
-    let mut code = run_process(ctl, "vssadmin.exe", &image::shadow_args("Resize", &dst, pct), &mut |l| out.push(l.to_string()));
+    let mut code = run_process(ctl, "vssadmin.exe", &image::shadow_args("Resize", &dst, max), &mut |l| out.push(l.to_string()));
     if code != 0 && !ctl.stopped() {
         out.clear();
-        code = run_process(ctl, "vssadmin.exe", &image::shadow_args("Add", &dst, pct), &mut |l| out.push(l.to_string()));
+        code = run_process(ctl, "vssadmin.exe", &image::shadow_args("Add", &dst, max), &mut |l| out.push(l.to_string()));
     }
     if ctl.stopped() {
         return Outcome::fail("Stopped");
     }
-    if code == 0 {
-        ev(Event::Line(format!("Older versions on {dst} may use up to {pct}% of the drive")));
-    } else {
+    if code != 0 {
         warnings += 1;
-        ev(Event::Line(format!("WARN: couldn't set the space limit for older versions on {dst} (vssadmin code {code})")));
+        ev(Event::Line(format!("WARN: couldn't set the space for older versions on {dst} (vssadmin code {code})")));
         for l in out.iter().filter(|l| !l.trim().is_empty()).take(5) {
             ev(Event::Line(format!("WARN: {l}")));
         }
@@ -408,12 +454,17 @@ fn run_image(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome {
             ev(Event::Line(l.to_string()));
         }
     });
-    if ctl.stopped() || code < 0 {
-        return Outcome::fail(if ctl.stopped() { "Stopped".to_string() } else { "Couldn't start Windows Backup (wbadmin)".to_string() });
+    if ctl.stopped() {
+        return Outcome::fail("Stopped");
+    }
+    if code == crate::runner::NOT_STARTED {
+        return Outcome::fail("Couldn't start Windows Backup (wbadmin)");
     }
     if code != 0 {
-        let why = if last_text.is_empty() { String::new() } else { format!(": {last_text}") };
-        return Outcome::fail(format!("Windows Backup failed (code {code}){why}"));
+        // wbadmin's own last words say what went wrong; the code is for the log.
+        ev(Event::Line(format!("wbadmin exit code {code} ({:#010X})", code as u32)));
+        let why = last_text.trim_start_matches("ERROR: ").trim();
+        return Outcome::fail(if why.is_empty() { format!("Windows Backup failed (error {:#010X})", code as u32) } else { format!("Windows Backup: {why}") });
     }
 
     // What's on the backup drive now. Reading it needs admin, so save it for
@@ -424,22 +475,41 @@ fn run_image(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome {
         text.push_str(l);
         text.push('\n');
     });
-    let versions = image::parse_versions(&text);
+    let versions: Vec<String> = image::parse_versions(&text).iter().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).collect();
+    // Versions the last run saw that are gone now were deleted to make room.
+    let deleted: Vec<&String> = before.versions.iter().filter(|v| !versions.contains(v)).collect();
+    let after = image::read_space(&dst, ctl).ok();
+    let size = after.map(|s| s.image).unwrap_or_else(|| image::folder_size(&PathBuf::from(format!("{dst}\\WindowsImageBackup"))));
+    let older = after.map(|s| s.older).unwrap_or(0);
+    let total = image::disk_space(&dst).map(|(_, t)| t).unwrap_or(0);
     store::save_image_versions(
         &job.id,
         &store::ImageVersions {
             checked: Local::now().naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
-            versions: versions.iter().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).collect(),
+            versions: versions.clone(),
+            image_bytes: size,
+            older_bytes: older,
+            older_max: match max {
+                OlderMax::Bytes(b) => b,
+                OlderMax::Percent(p) => total / 100 * p as u64,
+            },
         },
     );
-    let size = image::folder_size(&PathBuf::from(format!("{dst}\\WindowsImageBackup")));
     let free = image::disk_space(&dst).map(|(f, _)| format!(" · {} free on {dst}", human_bytes(f))).unwrap_or_default();
-    ev(Event::Line(format!("{} version(s) on {dst}, images use {}{free}", versions.len(), human_bytes(size))));
+    ev(Event::Line(format!("{} version(s) on {dst}: newest image {}, older versions {}{free}", versions.len(), human_bytes(size), human_bytes(older))));
+    if !deleted.is_empty() {
+        ev(Event::Line(format!("Deleted to make room: {}", deleted.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))));
+    }
 
     let message = if warnings > 0 {
-        "Image saved, but the space limit for older versions couldn't be set. Open Details to see why.".to_string()
+        "Image saved, but the space for older versions couldn't be set as chosen. Open Details to see why.".to_string()
     } else {
-        format!("Image saved · {} version(s) on {dst}{free}", versions.len())
+        let gone = match deleted.len() {
+            0 => String::new(),
+            1 => " · oldest deleted to make room".into(),
+            n => format!(" · {n} oldest deleted to make room"),
+        };
+        format!("Image saved · {} versions on {dst}{free}{gone}", versions.len())
     };
     Outcome { ok: true, warnings, message, size }
 }
@@ -451,14 +521,18 @@ fn run_image(job: &Job, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome {
 /// Run a job, write its history entry and log. Returns None if the job is
 /// already running elsewhere.
 pub fn execute(job: &Job, scheduled: bool, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Option<RunRecord> {
-    let _lock = store::RunLock::acquire(&job.id)?;
+    let (_lock, dead) = store::RunLock::acquire(&job.id, scheduled)?;
+    if let Some(d) = dead {
+        record_interrupted(&job.id, d);
+    }
     let started = Local::now().naive_local();
-    let mut log = vec![format!(
-        "=== {} {} run: {} ===",
-        started.format("%Y-%m-%d %H:%M:%S"),
-        if scheduled { "scheduled" } else { "manual" },
-        job.name
-    )];
+    // The header goes to the log now, so a run that never finishes still
+    // shows there.
+    store::append_log(
+        &job.id,
+        &[format!("=== {} {} run: {} ===", started.format("%Y-%m-%d %H:%M:%S"), if scheduled { "scheduled" } else { "manual" }, job.name)],
+    );
+    let mut log = Vec::new();
 
     // Progress also goes to a small file, so the window can show runs that
     // Task Scheduler started in the background.
@@ -505,6 +579,24 @@ pub fn execute(job: &Job, scheduled: bool, ctl: &Control, ev: &mut dyn FnMut(Eve
     store::append_log(&job.id, &log);
     store::record_run(&job.id, rec.clone());
     Some(rec)
+}
+
+/// Put a run that died (its lock was left behind) in the history and log,
+/// so it shows as failed instead of vanishing.
+pub fn record_interrupted(id: &str, d: store::Interrupted) {
+    store::clear_progress(id);
+    store::append_log(id, &[format!("Result of the run started {}: FAILED - {}", d.started.format("%Y-%m-%d %H:%M:%S"), d.message)]);
+    store::record_run(
+        id,
+        RunRecord {
+            finished: d.started.format("%Y-%m-%d %H:%M:%S").to_string(),
+            scheduled: d.scheduled,
+            ok: false,
+            warnings: 0,
+            message: d.message,
+            size: 0,
+        },
+    );
 }
 
 fn run_inner(job: &Job, scheduled: bool, ctl: &Control, ev: &mut dyn FnMut(Event)) -> Outcome {

@@ -421,22 +421,24 @@ pub fn clear_progress(id: &str) {
     let _ = std::fs::remove_file(progress_path(id));
 }
 
-/// The progress text of a run that is going on right now in another process
-/// (the lock is held and recent), if any.
+/// The progress text of a run that is going on right now in another process,
+/// if any.
 pub fn background_progress(id: &str) -> Option<String> {
-    let lock = app_dir().join("state").join(format!("{id}.lock"));
-    let lock_age = std::fs::metadata(&lock).ok()?.modified().ok()?.elapsed().ok()?;
-    if lock_age.as_secs() > 12 * 3600 {
+    let lock = read_lock(&lock_path(id))?;
+    if !lock.alive {
         return None;
     }
-    // A run that crashed leaves both files behind; a live one keeps
-    // refreshing the progress file.
     let p = progress_path(id);
-    let fresh = std::fs::metadata(&p).ok()?.modified().ok()?.elapsed().ok()?;
-    if fresh.as_secs() > 3600 {
-        return None;
+    if lock.pid.is_none() {
+        // A lock from before 0.7 says nothing about its process: a live run
+        // keeps refreshing the progress file, a crashed one doesn't.
+        let fresh = std::fs::metadata(&p).ok()?.modified().ok()?.elapsed().ok()?;
+        if fresh.as_secs() > 3600 {
+            return None;
+        }
     }
-    Some(std::fs::read_to_string(p).unwrap_or_else(|_| "Starting…".into()))
+    let text = std::fs::read_to_string(p).unwrap_or_default();
+    Some(if text.trim_matches(['\0', ' ']).is_empty() { "Starting…".into() } else { text })
 }
 
 /// Image versions found on the backup drive after the last image run
@@ -448,6 +450,13 @@ pub struct ImageVersions {
     pub checked: String,
     /// Backup times, local "YYYY-MM-DD HH:MM", newest first.
     pub versions: Vec<String>,
+    /// Size of the newest image, in bytes (0 = not recorded yet).
+    pub image_bytes: u64,
+    /// Space older versions take up.
+    pub older_bytes: u64,
+    /// Space older versions were allowed: the share in Keep, or less when the
+    /// newest image needed the room.
+    pub older_max: u64,
 }
 
 pub fn load_image_versions(id: &str) -> ImageVersions {
@@ -463,22 +472,123 @@ pub fn save_image_versions(id: &str, v: &ImageVersions) {
     }
 }
 
-/// One run per job at a time (GUI and scheduled task may overlap).
+/// One run per job at a time (GUI and scheduled task may overlap). The lock
+/// file holds the running process's id and how it was started, so a run that
+/// died (Robo-Backup closed, or the PC restarted) doesn't block the job.
 pub struct RunLock(PathBuf);
 
-impl RunLock {
-    pub fn acquire(id: &str) -> Option<RunLock> {
-        let p = app_dir().join("state").join(format!("{id}.lock"));
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        // A lock older than 12 hours is from a crashed run.
-        if let Ok(m) = std::fs::metadata(&p) {
-            let stale = m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() > 12 * 3600);
-            if stale {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-        std::fs::OpenOptions::new().write(true).create_new(true).open(&p).ok().map(|_| RunLock(p))
+fn lock_path(id: &str) -> PathBuf {
+    app_dir().join("state").join(format!("{id}.lock"))
+}
+
+struct LockInfo {
+    started: std::time::SystemTime,
+    pid: Option<u32>,
+    scheduled: bool,
+    alive: bool,
+    /// Taken before Windows last started.
+    before_boot: bool,
+}
+
+/// A run that started but never finished.
+pub struct Interrupted {
+    pub started: chrono::NaiveDateTime,
+    pub scheduled: bool,
+    pub message: String,
+}
+
+fn read_lock(p: &Path) -> Option<LockInfo> {
+    let started = std::fs::metadata(p).ok()?.modified().ok()?;
+    let text = std::fs::read_to_string(p).unwrap_or_default();
+    let mut words = text.split_whitespace();
+    let pid = words.next().and_then(|w| w.parse().ok());
+    // Locks from before 0.7 are empty; most runs are scheduled ones.
+    let scheduled = words.next() != Some("manual");
+    let before_boot = boot_time().is_some_and(|b| started < b);
+    let too_old = started.elapsed().is_ok_and(|e| e.as_secs() > 12 * 3600);
+    let alive = !before_boot && !too_old && pid.is_none_or(|pid| process_alive(pid, started));
+    Some(LockInfo { started, pid, scheduled, alive, before_boot })
+}
+
+/// If the job's lock belongs to a run that died, remove it and say so. Safe
+/// to call from the window and a starting run at once: only one gets it.
+pub fn clear_dead_lock(id: &str) -> Option<Interrupted> {
+    let p = lock_path(id);
+    let info = read_lock(&p)?;
+    if info.alive {
+        return None;
     }
+    let claimed = p.with_extension(format!("lock-dead-{}", std::process::id()));
+    std::fs::rename(&p, &claimed).ok()?;
+    let _ = std::fs::remove_file(&claimed);
+    let started = chrono::DateTime::<chrono::Local>::from(info.started).naive_local();
+    let why = if info.before_boot { "the PC restarted during the backup" } else { "Robo-Backup stopped during the backup" };
+    Some(Interrupted { started, scheduled: info.scheduled, message: format!("Didn't finish: {why} (started {})", started.format("%H:%M")) })
+}
+
+/// A run of this job is going on right now, here or in the background.
+pub fn is_running(id: &str) -> bool {
+    read_lock(&lock_path(id)).is_some_and(|l| l.alive)
+}
+
+impl RunLock {
+    /// Take the job's lock. Also returns a run that died holding it.
+    /// None if another run is going on.
+    pub fn acquire(id: &str, scheduled: bool) -> Option<(RunLock, Option<Interrupted>)> {
+        use std::io::Write;
+        let p = lock_path(id);
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let dead = clear_dead_lock(id);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&p).ok()?;
+        let _ = write!(f, "{} {}", std::process::id(), if scheduled { "scheduled" } else { "manual" });
+        Some((RunLock(p), dead))
+    }
+}
+
+/// When Windows last started.
+#[cfg(windows)]
+fn boot_time() -> Option<std::time::SystemTime> {
+    let up = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    std::time::SystemTime::now().checked_sub(std::time::Duration::from_millis(up))
+}
+
+#[cfg(not(windows))]
+fn boot_time() -> Option<std::time::SystemTime> {
+    None
+}
+
+/// Process `pid` is running, and is the one that took a lock at `locked`
+/// (not a later process that got the same id).
+#[cfg(windows)]
+fn process_alive(pid: u32, locked: std::time::SystemTime) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            // Not allowed to look means it exists; gone means it doesn't.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let running = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        let same = if GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user) != 0 {
+            // FILETIME counts 100 ns steps since 1601.
+            let created = ((created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64) / 10_000_000;
+            let locked = locked.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() + 11_644_473_600).unwrap_or(u64::MAX);
+            created <= locked + 2
+        } else {
+            true
+        };
+        CloseHandle(h);
+        running && same
+    }
+}
+
+#[cfg(not(windows))]
+fn process_alive(_pid: u32, _locked: std::time::SystemTime) -> bool {
+    true
 }
 
 impl Drop for RunLock {

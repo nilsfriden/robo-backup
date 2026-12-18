@@ -1,4 +1,4 @@
-# <img src="assets/icon.png" width="40" align="top" alt=""> Robo-Backup v0.6.1
+# <img src="assets/icon.png" width="40" align="top" alt=""> Robo-Backup v0.7.0
 
 A folder backup tool for Windows (Rust + egui). Each backup job is a folder,
 a destination, a method, a schedule and a rule for what to keep. Scheduled
@@ -47,8 +47,11 @@ Robo-Backup shows a Fix button for tasks that start a different exe.
 - **Full drive image (Windows Backup)**: `wbadmin start backup -include:C:
   -allCritical`, a bootable image of a whole drive taken from a snapshot.
   After the first run only changed blocks are stored. Older versions are kept
-  as shadow copies on the backup drive, capped at a share of it (Keep, default
-  50 %); when that's full Windows deletes the oldest first. Needs admin: open
+  as shadow copies on the backup drive. The newest image always gets room
+  first: before each run Robo-Backup works out how big the new image will be,
+  and older versions get what's left, up to the share in Keep (default 50 %).
+  The oldest that don't fit are deleted. If the new image wouldn't fit even
+  with every older version deleted, the run stops and deletes nothing. Needs admin: open
   Robo-Backup as administrator to set it up (there's a button), and the scheduled
   task then runs with highest privileges. Without admin, Back up now starts
   the scheduled task, and the window follows its progress. The list of image
@@ -67,6 +70,8 @@ Every robocopy option has plain-language hover help in the app.
   as it's back.
 - If the backup drive is missing, a scheduled run retries 3 times, 5 minutes
   apart, before it counts as failed.
+- If the PC restarts or Robo-Backup stops during a run, the run shows as
+  failed ("Didn't finish") and doesn't block the next one.
 - On start, the app checks that each task still exists in Windows and starts
   this exe (offering Fix if not), and flags missed runs ("The backup due today at 04:00 didn't run").
 
